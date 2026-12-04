@@ -13,22 +13,14 @@ runs:
     - uses: actions/setup-node@v4
       with:
         node-version: '22'
+    - name: Install VS Code Extension Manager
+      shell: pwsh
+      run: npm install --global '@vscode/vsce@4.1.1'
     - name: Package VS Code extension
-      shell: bash
+      shell: pwsh
       env:
         VSIX_TARGET: ${{ inputs.target }}
         NATIVE_PATH: ${{ inputs.native-path }}
       run: |
-        mkdir -p vscode-extension/bin
-        case "$VSIX_TARGET" in
-          win32-*) cp "$NATIVE_PATH" vscode-extension/bin/Ardens.exe ;;
-          darwin-*) cp -Rp "$NATIVE_PATH" vscode-extension/bin/Ardens.app ;;
-          linux-*)
-            cp "$NATIVE_PATH" vscode-extension/bin/Ardens.AppImage
-            chmod +x vscode-extension/bin/Ardens.AppImage
-            ;;
-          *) echo "Unknown native VSIX target: $VSIX_TARGET" >&2; exit 1 ;;
-        esac
-        cd vscode-extension
-        npx --yes --package @vscode/vsce@4.1.1 vsce package --no-dependencies \
-          --target "$VSIX_TARGET" --out "../build/Ardens_${VSIX_TARGET}.vsix"
+        ./vscode-extension/build.ps1 -Target $env:VSIX_TARGET -NativePath $env:NATIVE_PATH `
+          -OutputPath "build/Ardens_$($env:VSIX_TARGET).vsix"
