@@ -12,23 +12,71 @@ void file_watch_check() {}
 #include <fstream>
 #include <mutex>
 
+#ifdef _WIN32
+#include <algorithm>
+#include <cctype>
+#include <filesystem>
+#include <optional>
+#include <string_view>
+#endif
+
 #include <filewatch/FileWatch.hpp>
 
 constexpr uint64_t RELOAD_AFTER_MS = 500;
 
 using Watch = filewatch::FileWatch<std::string>;
 
-static uint64_t ms_reload_hex = 0;
-static uint64_t ms_reload_bin = 0;
+#ifdef _WIN32
+constexpr uint64_t POLL_INTERVAL_MS = 500;
+using FileStamp = std::pair<std::filesystem::file_time_type, uintmax_t>;
+
+static bool is_wsl_path(std::string path)
+{
+    std::replace(path.begin(), path.end(), '/', '\\');
+    std::transform(path.begin(), path.end(), path.begin(), [](unsigned char c) {
+        return static_cast<char>(std::tolower(c));
+    });
+
+    std::string_view unc(path);
+    if(unc.substr(0, 8) == R"(\\?\unc\)")
+        unc.remove_prefix(8);
+    else if(unc.substr(0, 2) == R"(\\)")
+        unc.remove_prefix(2);
+    else
+        return false;
+
+    auto const host = unc.substr(0, unc.find('\\'));
+    return host == "wsl.localhost" || host == "wsl$";
+}
+
+static std::optional<FileStamp> file_stamp(std::filesystem::path const& path)
+{
+    std::error_code ec;
+    auto const modified = std::filesystem::last_write_time(path, ec);
+    if(ec)
+        return std::nullopt;
+    auto const size = std::filesystem::file_size(path, ec);
+    if(ec)
+        return std::nullopt;
+    return FileStamp{modified, size};
+}
+#endif
+
+struct WatchedFile
+{
+    std::string filename;
+    uint64_t reload_at = 0;
+#ifdef _WIN32
+    std::filesystem::path poll_path;
+    std::optional<FileStamp> stamp;
+    uint64_t poll_at = 0;
+#endif
+    std::unique_ptr<Watch> watch;
+};
+
 static std::mutex reload_mutex;
-static bool load_hex = false;
-static bool load_bin = false;
-
-static std::unique_ptr<Watch> watch_hex;
-static std::unique_ptr<Watch> watch_bin;
-
-static std::string fname_hex;
-static std::string fname_bin;
+static WatchedFile hex_file;
+static WatchedFile bin_file;
 
 static uint64_t monotonic_ms()
 {
@@ -36,23 +84,37 @@ static uint64_t monotonic_ms()
         std::chrono::steady_clock::now().time_since_epoch()).count());
 }
 
-template<bool hex>
-static void watch_action(std::string const& path, filewatch::Event const e)
+static void clear_watch(WatchedFile& file)
 {
-    if(e != filewatch::Event::modified &&
-        e != filewatch::Event::added &&
-        e != filewatch::Event::renamed_new) return;
-    std::lock_guard<std::mutex> lock(reload_mutex);
-    if(hex)
+    file.watch.reset();
+    file = {};
+}
+
+static void set_watch(WatchedFile& file, std::string const& filename)
+{
+    if(file.filename == filename)
+        return;
+
+    clear_watch(file);
+    file.filename = filename;
+#ifdef _WIN32
+    // WSL shares do not support ReadDirectoryChangesW. A pending watch can
+    // block when FileWatch waits for cancellation during replacement or exit.
+    if(is_wsl_path(filename))
     {
-        ms_reload_hex = monotonic_ms() + RELOAD_AFTER_MS;
-        load_hex = true;
+        file.poll_path = std::filesystem::u8path(filename);
+        file.stamp = file_stamp(file.poll_path);
+        file.poll_at = monotonic_ms() + POLL_INTERVAL_MS;
+        return;
     }
-    else
-    {
-        ms_reload_bin = monotonic_ms() + RELOAD_AFTER_MS;
-        load_bin = true;
-    }
+#endif
+    file.watch = std::make_unique<Watch>(filename, [&file](std::string const&, filewatch::Event event) {
+        if(event != filewatch::Event::modified &&
+            event != filewatch::Event::added &&
+            event != filewatch::Event::renamed_new) return;
+        std::lock_guard<std::mutex> lock(reload_mutex);
+        file.reload_at = monotonic_ms() + RELOAD_AFTER_MS;
+    });
 }
 
 void file_watch(std::string const& filename)
@@ -62,90 +124,73 @@ void file_watch(std::string const& filename)
         || ends_with(filename, ".elf")
 #endif
         )
-    {
-        fname_hex = filename;
-        watch_hex = std::make_unique<Watch>(filename, watch_action<true>);
-    }
+        set_watch(hex_file, filename);
     if(ends_with(filename, ".bin"))
-    {
-        fname_bin = filename;
-        watch_bin = std::make_unique<Watch>(filename, watch_action<false>);
-    }
+        set_watch(bin_file, filename);
 #ifndef ARDENS_NO_ARDUBOY_FILE
     if(ends_with(filename, ".arduboy"))
     {
-        fname_hex = filename;
-        watch_hex = std::make_unique<Watch>(filename, watch_action<true>);
-        watch_bin.reset();
+        clear_watch(bin_file);
+        set_watch(hex_file, filename);
     }
 #endif
 }
 
 void file_watch_clear()
 {
-    watch_hex.reset();
-    watch_bin.reset();
-    std::lock_guard<std::mutex> lock(reload_mutex);
-    load_hex = false;
-    load_bin = false;
+    clear_watch(hex_file);
+    clear_watch(bin_file);
+}
+
+static bool check_file(WatchedFile& file, uint64_t now)
+{
+#ifdef _WIN32
+    if(!file.poll_path.empty() && now >= file.poll_at)
+    {
+        file.poll_at = now + POLL_INTERVAL_MS;
+        auto stamp = file_stamp(file.poll_path);
+        if(stamp != file.stamp)
+        {
+            file.stamp = stamp;
+            file.reload_at = stamp ? now + RELOAD_AFTER_MS : 0;
+        }
+    }
+#endif
+    {
+        std::lock_guard<std::mutex> lock(reload_mutex);
+        if(!file.reload_at || now < file.reload_at)
+            return false;
+        file.reload_at = 0;
+    }
+
+#ifdef _WIN32
+    auto f = file.poll_path.empty()
+        ? std::ifstream(file.filename, std::ios::binary)
+        : std::ifstream(file.poll_path, std::ios::binary);
+#else
+    std::ifstream f(file.filename, std::ios::binary);
+#endif
+    if(!f)
+    {
+        std::lock_guard<std::mutex> lock(reload_mutex);
+        if(!file.reload_at)
+            file.reload_at = monotonic_ms();
+        return false;
+    }
+    disconnect_linked_secondary_arduboy();
+    app.dropfile_err = app.emulator->load_file(file.filename.c_str(), f);
+    return true;
 }
 
 void file_watch_check()
 {
-    const uint64_t now = monotonic_ms();
-    bool reload_hex = false;
-    bool reload_bin = false;
+    auto const now = monotonic_ms();
+    if(check_file(hex_file, now))
     {
-        std::lock_guard<std::mutex> lock(reload_mutex);
-        if(load_hex && now >= ms_reload_hex)
-        {
-            load_hex = false;
-            reload_hex = true;
-        }
-        if(load_bin && now >= ms_reload_bin)
-        {
-            load_bin = false;
-            reload_bin = true;
-        }
+        // Keep the user's current rotation on hot reload.
+        app.emulator->program_state.orientation.clear();
     }
-    if(reload_hex)
-    {
-        std::ifstream f(fname_hex.c_str(), std::ios::in | std::ios::binary);
-        if(f.fail())
-        {
-            std::lock_guard<std::mutex> lock(reload_mutex);
-            if(!load_hex)
-            {
-                load_hex = true;
-                ms_reload_hex = monotonic_ms();
-            }
-        }
-        else
-        {
-            disconnect_linked_secondary_arduboy();
-            app.dropfile_err = app.emulator->load_file(fname_hex.c_str(), f);
-            // keep the user's current rotation on hot reload
-            app.emulator->program_state.orientation.clear();
-        }
-    }
-    if(reload_bin)
-    {
-        std::ifstream f(fname_bin.c_str(), std::ios::in | std::ios::binary);
-        if(f.fail())
-        {
-            std::lock_guard<std::mutex> lock(reload_mutex);
-            if(!load_bin)
-            {
-                load_bin = true;
-                ms_reload_bin = monotonic_ms();
-            }
-        }
-        else
-        {
-            disconnect_linked_secondary_arduboy();
-            app.dropfile_err = app.emulator->load_file(fname_bin.c_str(), f);
-        }
-    }
+    check_file(bin_file, now);
 }
 
 #endif
