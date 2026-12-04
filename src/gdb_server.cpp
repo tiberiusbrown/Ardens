@@ -461,9 +461,9 @@ bool gdb_server_t::start(int port)
 {
     if(listening()) return true;
     impl->error.clear();
-    if(port < 1 || port > 65535)
+    if(port < 0 || port > 65535)
     {
-        impl->error = "The GDB server port must be between 1 and 65535.";
+        impl->error = "The GDB server port must be between 0 and 65535.";
         return false;
     }
 
@@ -497,8 +497,18 @@ bool gdb_server_t::start(int port)
     address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     if(bind(listener, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0)
         return fail("Could not bind the GDB port", socket_error());
+    if(port == 0)
+    {
+#ifdef _WIN32
+        int size = sizeof(address);
+#else
+        socklen_t size = sizeof(address);
+#endif
+        if(getsockname(listener, reinterpret_cast<sockaddr*>(&address), &size) != 0)
+            return fail("Could not read the assigned GDB port", socket_error());
+    }
     if(listen(listener, 1) != 0) return fail("Could not listen for GDB", socket_error());
-    impl->listening_port = port;
+    impl->listening_port = ntohs(address.sin_port);
     return true;
 }
 

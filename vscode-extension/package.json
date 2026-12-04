@@ -1,0 +1,84 @@
+{
+  "name": "ardens",
+  "displayName": "Ardens",
+  "description": "Launch the Ardens Arduboy simulator and debug AVR firmware from VS Code.",
+  "version": "0.1.0",
+  "publisher": "tiberiusbrown",
+  "license": "MIT",
+  "engines": { "vscode": "^1.85.0" },
+  "categories": ["Debuggers"],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/tiberiusbrown/Ardens.git",
+    "directory": "vscode-extension"
+  },
+  "main": "./extension.js",
+  "scripts": { "test": "node --test" },
+  "files": ["extension.js", "toolchain.js", "bin/", "README.md", "LICENSE.txt"],
+  "activationEvents": ["onStartupFinished"],
+  "extensionKind": ["workspace"],
+  "extensionDependencies": ["ms-vscode.cpptools"],
+  "capabilities": {
+    "untrustedWorkspaces": { "supported": false },
+    "virtualWorkspaces": false
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "ardens.debugFirmware",
+        "title": "Debug Firmware",
+        "category": "Ardens"
+      }
+    ],
+    "menus": {
+      "explorer/context": [
+        {
+          "command": "ardens.debugFirmware",
+          "when": "resourceExtname == .elf",
+          "group": "debug"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Ardens",
+      "properties": {
+        "ardens.firmware": {
+          "type": "string",
+          "default": "",
+          "scope": "resource",
+          "description": "Workspace-relative or absolute path to the AVR ELF to debug. Leave blank to select firmware from the workspace."
+        },
+        "ardens.executable": {
+          "type": "string",
+          "default": "",
+          "scope": "machine-overridable",
+          "description": "Path to the Ardens desktop debugger. Leave blank to use the bundled executable or find Ardens on PATH."
+        },
+        "ardens.arduinoPath": {
+          "type": "string",
+          "default": "",
+          "scope": "machine-overridable",
+          "description": "Optional path to an Arduino IDE installation, Arduino CLI executable, or Arduino data directory."
+        },
+        "ardens.avrGdbPath": {
+          "type": "string",
+          "default": "",
+          "scope": "machine-overridable",
+          "description": "Path to AVR GDB or its executable name on PATH. Leave blank to search Arduino installations and PATH."
+        },
+        "ardens.fxData": {
+          "type": ["string", "boolean"],
+          "default": true,
+          "scope": "resource",
+          "description": "Path to the FX data .bin file. True finds fxdata.bin beside the ELF or in the workspace, and false skips auto-detection."
+        },
+        "ardens.fxSave": {
+          "type": "string",
+          "default": "",
+          "scope": "resource",
+          "description": "Optional workspace-relative or absolute path to an FX save seed .bin file."
+        }
+      }
+    }
+  }
+}

@@ -11,6 +11,11 @@
 
 #ifdef ARDENS_GDB_SERVER
 #include "gdb_server.hpp"
+
+struct cli_arg_t;
+bool configure_gdb_cli(std::vector<cli_arg_t>& args, std::string& error);
+bool gdb_requested_on_cli();
+bool start_gdb_from_cli();
 #endif
 
 #if defined(__x86_64__) || defined(_M_X64)

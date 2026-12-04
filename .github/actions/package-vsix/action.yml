@@ -1,0 +1,34 @@
+name: Package the native Ardens VSIX
+description: Bundle a desktop debugger build with the Ardens VS Code extension.
+inputs:
+  target:
+    description: VS Code extension platform target.
+    required: true
+  native-path:
+    description: Path to the built executable, app bundle, or AppImage.
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v4
+      with:
+        node-version: '22'
+    - name: Package VS Code extension
+      shell: bash
+      env:
+        VSIX_TARGET: ${{ inputs.target }}
+        NATIVE_PATH: ${{ inputs.native-path }}
+      run: |
+        mkdir -p vscode-extension/bin
+        case "$VSIX_TARGET" in
+          win32-*) cp "$NATIVE_PATH" vscode-extension/bin/Ardens.exe ;;
+          darwin-*) cp -Rp "$NATIVE_PATH" vscode-extension/bin/Ardens.app ;;
+          linux-*)
+            cp "$NATIVE_PATH" vscode-extension/bin/Ardens.AppImage
+            chmod +x vscode-extension/bin/Ardens.AppImage
+            ;;
+          *) echo "Unknown native VSIX target: $VSIX_TARGET" >&2; exit 1 ;;
+        esac
+        cd vscode-extension
+        npx --yes --package @vscode/vsce@4.1.1 vsce package --no-dependencies \
+          --target "$VSIX_TARGET" --out "../build/Ardens_${VSIX_TARGET}.vsix"

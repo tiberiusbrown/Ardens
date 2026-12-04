@@ -265,7 +265,13 @@ static void app_init()
                 app.dropfile_err = fmt::format("Could not open file: \"{}\"", value);
 #endif
         }
+#ifdef ARDENS_GDB_SERVER
+        if(gdb_requested_on_cli() && !app.dropfile_err.empty()) break;
+#endif
     }
+#endif
+#ifdef ARDENS_GDB_SERVER
+    if(!start_gdb_from_cli()) std::exit(2);
 #endif
 }
 
@@ -531,6 +537,13 @@ sapp_desc sokol_main(int argc, char** argv)
         std::fprintf(stderr, "%s\n", cli_error.c_str());
         std::exit(2);
     }
+#ifdef ARDENS_GDB_SERVER
+    if(!configure_gdb_cli(cli_args, cli_error))
+    {
+        std::fprintf(stderr, "%s\n", cli_error.c_str());
+        std::exit(2);
+    }
+#endif
 #ifdef ARDENS_DEBUGGER_APP
     int headless_exit_code = 0;
     if(run_headless_if_requested(cli_args, headless_exit_code))
@@ -570,6 +583,9 @@ sapp_desc sokol_main(int argc, char** argv)
 #endif
 #ifdef _WIN32
     desc.win32.console_attach = true;
+#ifdef ARDENS_GDB_SERVER
+    if(gdb_requested_on_cli()) desc.win32.console_attach = false;
+#endif
 #endif
 
 #ifndef __EMSCRIPTEN__

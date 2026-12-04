@@ -22,6 +22,11 @@
 
 #include <fmt/format.h>
 
+#ifdef ARDENS_GDB_SERVER
+#include <charconv>
+#include "cli_args.hpp"
+#endif
+
 #ifndef __EMSCRIPTEN__
 #include <cfgpath.h>
 #endif
@@ -68,6 +73,77 @@ void process_sound_samples() {}
 
 app_state_t app;
 platform_services_t platform_services;
+
+#ifdef ARDENS_GDB_SERVER
+static int gdb_cli_port = -1;
+static bool gdb_cli_exit_on_disconnect = false;
+static bool gdb_cli_had_client = false;
+
+bool configure_gdb_cli(std::vector<cli_arg_t>& args, std::string& error)
+{
+    bool has_headless = false, has_exit_on_disconnect = false;
+    for(auto const& arg : args)
+    {
+        if(arg.key == "gdb-port")
+        {
+            auto const end = arg.value.data() + arg.value.size();
+            auto const parsed = std::from_chars(arg.value.data(), end, gdb_cli_port);
+            if(parsed.ec != std::errc{} || parsed.ptr != end || gdb_cli_port < 0 || gdb_cli_port > 65535)
+            {
+                error = "--gdb-port expects an integer from 0 to 65535.";
+                return false;
+            }
+        }
+        else if(arg.key == "gdb-exit-on-disconnect")
+        {
+            has_exit_on_disconnect = true;
+            if(!parse_cli_bool(arg.value, gdb_cli_exit_on_disconnect))
+            {
+                error = "--gdb-exit-on-disconnect expects true or false.";
+                return false;
+            }
+        }
+        else if(arg.key == "headless") has_headless = true;
+    }
+    if(has_exit_on_disconnect && !gdb_requested_on_cli())
+    {
+        error = "--gdb-exit-on-disconnect requires --gdb-port.";
+        return false;
+    }
+    if(has_headless && gdb_requested_on_cli())
+    {
+        error = "--gdb-port requires the desktop debugger window. Remove --headless.";
+        return false;
+    }
+    args.erase(std::remove_if(args.begin(), args.end(), [](cli_arg_t const& arg) {
+        return arg.key == "gdb-port" || arg.key == "gdb-exit-on-disconnect";
+    }), args.end());
+    return true;
+}
+
+bool gdb_requested_on_cli() { return gdb_cli_port >= 0; }
+
+bool start_gdb_from_cli()
+{
+    if(!gdb_requested_on_cli()) return true;
+    auto const& cpu = app.emulator->core_state.cpu;
+    if(!app.dropfile_err.empty() || !cpu.decoded || !cpu.program_loaded)
+    {
+        std::fprintf(stderr, "%s\n", app.dropfile_err.empty() ?
+            "--gdb-port requires a firmware file." : app.dropfile_err.c_str());
+        return false;
+    }
+    if(!gdb_server.start(gdb_cli_port))
+    {
+        std::fprintf(stderr, "%s\n", gdb_server.error().c_str());
+        return false;
+    }
+    app.emulator->debugger_state.paused = true;
+    std::printf("ARDENS_GDB_READY %d\n", gdb_server.port());
+    std::fflush(stdout);
+    return true;
+}
+#endif
 
 static ImGuiStyle default_style;
 
@@ -1199,6 +1275,15 @@ void frame_logic()
 #ifdef ARDENS_GDB_SERVER
     bool const was_paused = app.emulator->debugger_state.paused;
     gdb_server.poll(*app.emulator);
+    if(gdb_cli_exit_on_disconnect)
+    {
+        if(gdb_server.connected()) gdb_cli_had_client = true;
+        else if(gdb_cli_had_client)
+        {
+            platform_quit();
+            return;
+        }
+    }
     if(app.emulator->debugger_state.paused && !was_paused)
         app.disassembly_scroll_addr = app.emulator->core_state.cpu.pc * 2;
 #endif
