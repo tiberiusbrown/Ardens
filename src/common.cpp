@@ -396,6 +396,9 @@ static bool load_linked_secondary_arduboy(bool preroll)
 void swap_linked_secondary_arduboy()
 {
     if(!app.linked_secondary_arduboy) return;
+#ifdef ARDENS_GDB_SERVER
+    gdb_server.disconnect();
+#endif
     bool paused = app.emulator->debugger_state.paused;
     std::swap(app.emulator, app.linked_secondary_arduboy);
     std::swap(
@@ -431,6 +434,9 @@ static void reset_linked_secondary_arduboy()
 
 void reset_primary_simulation()
 {
+#ifdef ARDENS_GDB_SERVER
+    gdb_server.disconnect();
+#endif
     apply_runtime_settings(*app.emulator);
     app.emulator->reset();
     load_savedata();
@@ -482,9 +488,13 @@ static bool consume_linked_realtime_debt(uint64_t& ps)
 
 void advance_primary(uint64_t ps)
 {
+    absim::instruction_breakpoints_t const* remote_breakpoints = nullptr;
+#ifdef ARDENS_GDB_SERVER
+    remote_breakpoints = gdb_server.breakpoints();
+#endif
     if(!app.linked_secondary_arduboy)
     {
-        app.emulator->advance(ps);
+        app.emulator->advance(ps, remote_breakpoints);
         return;
     }
 
@@ -503,7 +513,7 @@ void advance_primary(uint64_t ps)
         uint64_t before = app.emulator->core_state.cpu.cycle_count;
 
         app.linked_i2c_bridge.update_bus_lines();
-        app.emulator->advance(chunk);
+        app.emulator->advance(chunk, remote_breakpoints);
         app.linked_i2c_bridge.update_bus_lines();
 
         uint64_t cycles = app.emulator->core_state.cpu.cycle_count - before;
@@ -518,17 +528,24 @@ void advance_primary(uint64_t ps)
     }
 }
 
-void advance_primary_instr()
+bool advance_primary_instr(unsigned max_iterations)
 {
-    uint64_t before = app.emulator->core_state.cpu.cycle_count;
-    app.emulator->advance_instr();
-    uint64_t cycles = app.emulator->core_state.cpu.cycle_count - before;
+    bool const finished = app.emulator->advance_instr(max_iterations);
     if(app.linked_secondary_arduboy)
     {
         app.linked_i2c_bridge.update_bus_lines();
         advance_linked_secondary();
         app.linked_i2c_bridge.update_bus_lines();
     }
+    return finished;
+}
+
+std::string load_primary_file(char const* filename, std::istream& input, bool save)
+{
+#ifdef ARDENS_GDB_SERVER
+    gdb_server.disconnect();
+#endif
+    return app.emulator->load_file(filename, input, save);
 }
 
 extern "C" int load_file(
@@ -538,7 +555,7 @@ extern "C" int load_file(
     bool save = !strcmp(param, "save");
     if(!save)
         disconnect_linked_secondary_arduboy();
-    app.dropfile_err = app.emulator->load_file(filename, f, save);
+    app.dropfile_err = load_primary_file(filename, f, save);
     autoset_from_device_type();
     if(app.dropfile_err.empty())
     {
@@ -982,6 +999,9 @@ std::filesystem::path app_config_ini_path()
 
 void shutdown()
 {
+#ifdef ARDENS_GDB_SERVER
+    gdb_server.stop();
+#endif
     flush_savedata();
     sfetch_shutdown();
 #ifndef ARDENS_NO_DEBUGGER
@@ -1176,12 +1196,49 @@ void frame_logic()
     if(app.done) emscripten_cancel_main_loop();
 #endif
 
+#ifdef ARDENS_GDB_SERVER
+    bool const was_paused = app.emulator->debugger_state.paused;
+    gdb_server.poll(*app.emulator);
+    if(app.emulator->debugger_state.paused && !was_paused)
+        app.disassembly_scroll_addr = app.emulator->core_state.cpu.pc * 2;
+#endif
+
+    bool const running = app.emulator->core_state.cpu.decoded && !app.emulator->debugger_state.paused;
+    if(running
+#ifdef ARDENS_GDB_SERVER
+        || gdb_server.step_requested()
+#endif
+        )
+    {
+        apply_runtime_settings(*app.emulator);
+        auto& autobreaks = app.emulator->core_state.cpu.enabled_autobreaks;
+        autobreaks.reset();
+#ifndef ARDENS_NO_GUI
+        autobreaks.set(absim::AB_BREAK);
+        for(int i = 1; i < absim::AB_NUM; ++i)
+            if(settings.ab.index(i)) autobreaks.set(i);
+#endif
+    }
+
+#ifdef ARDENS_GDB_SERVER
+    if(gdb_server.step_requested())
+    {
+        bool const finished = advance_primary_instr(256);
+        app.emulator->core_state.cpu.sound_buffer.clear();
+        if(finished)
+        {
+            gdb_server.step_finished();
+            app.disassembly_scroll_addr = app.emulator->core_state.cpu.pc * 2;
+        }
+    }
+#endif
+
     // advance simulation
     uint64_t dt = platform_get_ms_dt();
     app.ms_since_start += dt;
     app.ms_since_touch += dt;
     if(dt > 100) dt = 100;
-    if(app.emulator->core_state.cpu.decoded && !app.emulator->debugger_state.paused)
+    if(running)
     {
         if(!ImGui::GetIO().WantCaptureKeyboard)
         {
@@ -1204,17 +1261,6 @@ void frame_logic()
             }
         }
 
-        bool prev_paused = app.emulator->debugger_state.paused;
-        apply_runtime_settings(*app.emulator);
-
-        app.emulator->core_state.cpu.enabled_autobreaks.reset();
-#ifndef ARDENS_NO_GUI
-        app.emulator->core_state.cpu.enabled_autobreaks.set(absim::AB_BREAK);
-        for(int i = 1; i < absim::AB_NUM; ++i)
-            if(settings.ab.index(i))
-                app.emulator->core_state.cpu.enabled_autobreaks.set(i);
-#endif
-
         constexpr uint64_t MS_TO_PS = 1000000000ull;
         uint64_t dtps = dt * MS_TO_PS * 1000 / app.simulation_slowdown;
         if(gif_recording)
@@ -1236,7 +1282,7 @@ void frame_logic()
 
         check_save_savedata();
 
-        if(app.emulator->debugger_state.paused && !prev_paused)
+        if(app.emulator->debugger_state.paused)
             app.disassembly_scroll_addr = app.emulator->core_state.cpu.pc * 2;
         //if(!settings.enable_stack_breaks)
         //    app.emulator->core_state.cpu.stack_overflow = false;
@@ -1254,6 +1300,9 @@ void frame_logic()
     {
         app.emulator->debugger_state.break_step = 0xffffffff;
     }
+#ifdef ARDENS_GDB_SERVER
+    gdb_server.after_advance(*app.emulator);
+#endif
 
     // update framebuffer texture
     if(app.emulator->core_state.cpu.decoded)
@@ -1285,7 +1334,11 @@ void frame_logic()
     }
 
 #ifndef ARDENS_NO_DEBUGGER
-    if(ImGui::IsKeyPressed(ImGuiKey_F5, false))
+    if(ImGui::IsKeyPressed(ImGuiKey_F5, false)
+#ifdef ARDENS_GDB_SERVER
+        && !gdb_server.connected()
+#endif
+        )
         app.emulator->debugger_state.paused = !app.emulator->debugger_state.paused;
 #endif
     if(ImGui::IsKeyPressed(ImGuiKey_F8, false))
@@ -1426,7 +1479,11 @@ void imgui_content()
 #endif
 
 #ifndef ARDENS_NO_GUI
-    if(app.emulator->core_state.cpu.should_autobreak_gui())
+    if(app.emulator->core_state.cpu.should_autobreak_gui()
+#ifdef ARDENS_GDB_SERVER
+        && !gdb_server.connected()
+#endif
+        )
         ImGui::OpenPopup("Auto-Break");
 
     static std::array<char const*, absim::AB_NUM> const AB_REASONS =

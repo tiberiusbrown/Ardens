@@ -558,7 +558,7 @@ int main(int argc, char** argv)
                 bool save = argument.key == "save";
                 if(!save)
                     disconnect_linked_secondary_arduboy();
-                app.dropfile_err = app.emulator->load_file(value, f, save);
+                app.dropfile_err = load_primary_file(value, f, save);
                 autoset_from_device_type();
                 if(app.dropfile_err.empty())
                 {

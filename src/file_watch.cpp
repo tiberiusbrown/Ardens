@@ -178,7 +178,7 @@ static bool check_file(WatchedFile& file, uint64_t now)
         return false;
     }
     disconnect_linked_secondary_arduboy();
-    app.dropfile_err = app.emulator->load_file(file.filename.c_str(), f);
+    app.dropfile_err = load_primary_file(file.filename.c_str(), f);
     return true;
 }
 

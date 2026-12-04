@@ -48,6 +48,7 @@ Ardens builds several related targets:
 - RAM and register inspector with live editing, stack tracking, data breakpoints, and display-buffer visualization.
 - Simulation controls for pause, continue, reset, speed control, step into/over/out, and time-travel debugging with backward stepping and a recent-history timeline.
 - Runtime auto-breaks for common errors such as stack overflow, invalid memory access, invalid PC, SPI write collision, and FX busy access.
+- GDB remote debugging over loopback TCP in the desktop debugger.
 - Serial monitor, LEDs, EEPROM editor, FX data editor, save-file view, and program-memory view.
 - SSD1306, SSD1309, and SH1106 display models with optional temporal filtering and row-driver current modeling.
 - Display palettes, pixel grids, rotation, integer scaling, ScaleNx and HQx filters.
@@ -73,6 +74,19 @@ Ardens builds several related targets:
 | `O` | Debugger: settings window |
 | `P` | Debugger: toggle player/full-zoom mode |
 | `R` | Rotate display |
+
+## GDB Remote Debugging
+
+Load the firmware in the desktop debugger and click **Start GDB Server** in the top toolbar. The server listens on `127.0.0.1:1234` by default. To use a different port, stop the server and edit **GDB Server Port** under **Tools → Settings → Interface**.
+
+Open the matching ELF in AVR GDB and connect:
+
+```text
+avr-gdb game.elf
+(gdb) target remote 127.0.0.1:1234
+```
+
+Attaching pauses the primary emulator. GDB can continue, interrupt, single-step, set instruction breakpoints, inspect registers and flash, and edit registers and SRAM. `detach` resumes the emulator and leaves the server available for another connection. Resetting or replacing the firmware, or swapping the primary and secondary emulators, disconnects GDB. The **Stop GDB Server** toolbar button shows the active port and closes the listener when clicked.
 
 ## Command Line Usage
 

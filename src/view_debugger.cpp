@@ -69,6 +69,9 @@ void view_debugger()
     {
         bool do_settings_modal = false;
         bool do_about_modal = false;
+#ifdef ARDENS_GDB_SERVER
+        bool show_gdb_error = false;
+#endif
 
         if(ImGui::BeginMainMenuBar())
         {
@@ -139,13 +142,35 @@ void view_debugger()
                 ImGui::EndMenu();
             }
 
+#ifdef ARDENS_GDB_SERVER
+            ImGui::Dummy({ ImGui::GetStyle().ItemSpacing.x * 2.f, 0.f });
+            bool const listening = gdb_server.listening();
+            auto const label = listening ? fmt::format("Stop GDB Server ({})###gdb_server", gdb_server.port())
+                : "Start GDB Server###gdb_server";
+            if(ImGui::MenuItem(label.c_str()))
+            {
+                if(listening) gdb_server.stop();
+                else show_gdb_error = !gdb_server.start(settings.gdb_server_port);
+            }
+            ImGui::SetItemTooltip("%s on 127.0.0.1:%d",
+                gdb_server.connected() ? "GDB connected" :
+                    gdb_server.listening() ? "Waiting for GDB" : "Start a local GDB server",
+                gdb_server.listening() ? gdb_server.port() : settings.gdb_server_port);
+#endif
+
             if(app.emulator->debugger_state.paused)
             {
+#ifdef ARDENS_GDB_SERVER
+                ImGui::BeginDisabled(gdb_server.connected());
+#endif
                 ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(0, 255, 255, 255));
                 float w = ImGui::CalcTextSize("PAUSED").x;
                 if(ImGui::Selectable("PAUSED##paused", false, 0, { w, 0.f }))
                     app.emulator->debugger_state.paused = false;
                 ImGui::PopStyleColor();
+#ifdef ARDENS_GDB_SERVER
+                ImGui::EndDisabled();
+#endif
             }
 
             if(gif_recording)
@@ -185,6 +210,16 @@ void view_debugger()
             ImGui::OpenPopup("Settings");
         if(do_about_modal)
             ImGui::OpenPopup("About");
+#ifdef ARDENS_GDB_SERVER
+        if(show_gdb_error) ImGui::OpenPopup("GDB Server Error");
+        if(ImGui::BeginPopupModal("GDB Server Error", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+        {
+            ImGui::Text("Port %d", settings.gdb_server_port);
+            ImGui::TextUnformatted(gdb_server.error().c_str());
+            if(ImGui::Button("OK")) ImGui::CloseCurrentPopup();
+            ImGui::EndPopup();
+        }
+#endif
 
         if(app.emulator->core_state.cpu.decoded)
         {

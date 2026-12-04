@@ -1106,15 +1106,16 @@ void arduboy_t::profiler_build_hotspots()
     );
 }
 
-uint32_t arduboy_t::cycle()
+uint32_t arduboy_t::cycle(bool* instruction_executed)
 {
     assert(core_state.cpu.decoded);
+    if(instruction_executed) *instruction_executed = false;
 
     bool vsync = false;
     uint8_t displayport = core_state.cpu.data[reg::addr::PORTD];
     uint8_t fxport = core_state.cpu.data[peripherals.fxport_reg];
 
-    uint32_t cycles = core_state.cpu.advance_cycle();
+    uint32_t cycles = core_state.cpu.advance_cycle(instruction_executed);
 
     // TODO: model SPI connection more precisely?
     // send SPI commands and data to peripherals.display
@@ -1586,25 +1587,29 @@ static void set_button_pins_from_history(arduboy_t& a)
     a.core_state.cpu.data[reg::addr::PINF] = pinf;
 }
 
-void arduboy_t::advance_instr()
+bool arduboy_t::advance_instr(unsigned max_iterations)
 {
-    if(!core_state.cpu.decoded) return;
+    auto& cpu = core_state.cpu;
+    if(!cpu.decoded) return false;
     update_history();
     set_button_pins_from_history(*this);
-    int n = 0;
-    auto oldpc = core_state.cpu.pc;
-    core_state.cpu.no_merged = true;
+    cpu.no_merged = true;
+    cpu.autobreaks.reset();
     core_state.ps_rem = 0;
-    do
+    debugger_state.paused = false;
+    bool instruction_executed = false;
+    for(unsigned i = 0; i < max_iterations; ++i)
     {
-        debugger_state.paused = false;
-        cycle();
-        core_state.cpu.update_all();
-        debugger_state.paused = true;
-    } while(++n < 65536 && core_state.cpu.pc == oldpc);
+        cycle(&instruction_executed);
+        cpu.update_all();
+        if(instruction_executed || cpu.should_autobreak() || cpu.pc >= cpu.decoded_prog.size())
+            break;
+    }
+    debugger_state.paused = true;
+    return instruction_executed || cpu.should_autobreak() || cpu.pc >= cpu.decoded_prog.size();
 }
 
-void arduboy_t::advance(uint64_t ps)
+void arduboy_t::advance(uint64_t ps, instruction_breakpoints_t const* remote_breakpoints)
 {
     update_history();
 
@@ -1617,8 +1622,9 @@ void arduboy_t::advance(uint64_t ps)
     core_state.cpu.autobreaks = 0;
 
 #ifndef ARDENS_NO_DEBUGGER
+    bool const remote_breaks = remote_breakpoints && remote_breakpoints->any();
     bool any_breakpoints =
-        debugger_state.allow_nonstep_breakpoints && (
+        remote_breaks || debugger_state.allow_nonstep_breakpoints && (
         debugger_state.breakpoints.any() ||
         debugger_state.breakpoints_rd.any() ||
         debugger_state.breakpoints_wr.any()) ||
@@ -1642,7 +1648,10 @@ void arduboy_t::advance(uint64_t ps)
 #ifndef ARDENS_NO_DEBUGGER
         if(any_breakpoints)
         {
-            if(core_state.cpu.pc == debugger_state.break_step || debugger_state.allow_nonstep_breakpoints && (
+            if(core_state.cpu.pc == debugger_state.break_step ||
+                (remote_breaks && core_state.cpu.pc < remote_breakpoints->size() &&
+                    remote_breakpoints->test(core_state.cpu.pc)) ||
+                debugger_state.allow_nonstep_breakpoints && (
                 core_state.cpu.pc < debugger_state.breakpoints.size() && debugger_state.breakpoints.test(core_state.cpu.pc) ||
                 core_state.cpu.just_read < debugger_state.breakpoints_rd.size() && debugger_state.breakpoints_rd.test(core_state.cpu.just_read) ||
                 core_state.cpu.just_written < debugger_state.breakpoints_wr.size() && debugger_state.breakpoints_wr.test(core_state.cpu.just_written)))
