@@ -166,6 +166,7 @@ void atmega32u4_t::soft_reset()
     timer3 = {};
     timer4 = {};
     timer_sync = {};
+    timer_irq_ready = {};
 
     data[reg::addr::OCR4C] = timer4.ocrNc = timer4.ocrNc_next = timer4.top = 0xff;
 

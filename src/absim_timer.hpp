@@ -52,12 +52,37 @@ ARDENS_FORCEINLINE static bool sync_tsm(atmega32u4_t const& cpu)
 }
 
 ARDENS_FORCEINLINE static void set_timer_flags(
-    atmega32u4_t& cpu, uint32_t tifr_addr, uint8_t flags)
+    atmega32u4_t& cpu, uint32_t tifr_addr, uint8_t flags, uint64_t event_cycle)
 {
+    auto& tifr = cpu.data[tifr_addr];
+    flags &= ~tifr;
     if(flags == 0)
         return;
-    cpu.data[tifr_addr] |= flags;
-    cpu.schedule_interrupt_check();
+
+    // TIFR is readable before the request becomes eligible for arbitration.
+    uint64_t ready_cycle = event_cycle + 2;
+    auto& ready = cpu.timer_irq_ready[tifr_addr - reg::addr::TIFR0];
+    for(size_t bit = 0; bit < ready.size(); ++bit)
+        if(flags & (1u << bit)) ready[bit] = ready_cycle;
+    tifr |= flags;
+    cpu.peripheral_queue.schedule(ready_cycle, PQ_INTERRUPT);
+}
+
+ARDENS_FORCEINLINE uint8_t atmega32u4_t::timer_interrupt_flags(uint32_t tifr_addr, uint8_t mask)
+{
+    uint8_t flags = data[tifr_addr] & mask;
+    if(flags == 0) return 0;
+    auto const& ready = timer_irq_ready[tifr_addr - reg::addr::TIFR0];
+    for(size_t bit = 0; bit < ready.size(); ++bit)
+    {
+        uint8_t flag = uint8_t(1u << bit);
+        if((flags & flag) && ready[bit] > cycle_count)
+        {
+            peripheral_queue.schedule(ready[bit], PQ_INTERRUPT);
+            flags &= ~flag;
+        }
+    }
+    return flags;
 }
 
 ARDENS_FORCEINLINE static uint64_t ticks_from_sync_cycles(
@@ -232,7 +257,7 @@ ARDENS_FORCEINLINE static void timer0_tick_compare_blocked(
     timer.tcnt = tcnt & 0xff;
 }
 
-static void timer0_advance_ticks(atmega32u4_t& cpu, uint64_t ticks)
+static void timer0_advance_ticks(atmega32u4_t& cpu, uint64_t ticks, uint64_t event_cycle)
 {
     auto& timer = cpu.timer0;
     uint8_t tifr = 0;
@@ -252,6 +277,10 @@ static void timer0_advance_ticks(atmega32u4_t& cpu, uint64_t ticks)
 
     while(ticks > 0)
     {
+        // A compare match latches OCF on the following timer tick.
+        if(tcnt == ocrNa) tifr |= reg::bit::TIFR0::OCF0A;
+        if(tcnt == ocrNb) tifr |= reg::bit::TIFR0::OCF0B;
+
         if(count_down)
         {
             uint32_t stop = 0;
@@ -296,17 +325,13 @@ static void timer0_advance_ticks(atmega32u4_t& cpu, uint64_t ticks)
             }
         }
         if(tcnt == ocrNa)
-        {
             timer0_apply_oc0a(cpu);
-            tifr |= reg::bit::TIFR0::OCF0A;
-        }
-        if(tcnt == ocrNb) tifr |= reg::bit::TIFR0::OCF0B;
     }
 
     timer.tcnt = tcnt & 0xff;
     timer.count_down = count_down;
     cpu.data[reg::addr::TCNT0] = uint8_t(timer.tcnt);
-    set_timer_flags(cpu, reg::addr::TIFR0, tifr);
+    set_timer_flags(cpu, reg::addr::TIFR0, tifr, event_cycle);
 }
 
 static uint64_t timer0_next_ticks(atmega32u4_t const& cpu)
@@ -314,7 +339,7 @@ static uint64_t timer0_next_ticks(atmega32u4_t const& cpu)
     auto const& timer = cpu.timer0;
     if(!timer0_running(cpu))
         return UINT64_MAX;
-    if(timer.compare_block_next_tick)
+    if(timer.compare_block_next_tick || timer.tcnt == timer.ocrNa || timer.tcnt == timer.ocrNb)
         return 1;
 
     uint32_t update_tcycles = UINT32_MAX;
@@ -509,8 +534,9 @@ static void timer16_tick_compare_blocked(
 }
 
 static void timer16_advance_ticks(
-    atmega32u4_t& cpu, atmega32u4_t::timer16_t& timer, uint64_t ticks)
+    atmega32u4_t& cpu, atmega32u4_t::timer16_t& timer, uint64_t ticks, uint64_t event_cycle)
 {
+    if(ticks == 0) return;
     uint8_t tifr = timer.delayed_tifr_flags;
     timer.delayed_tifr_flags = 0;
 
@@ -531,6 +557,10 @@ static void timer16_advance_ticks(
 
     while(ticks > 0)
     {
+        if(tcnt == ocrNa) tifr |= reg::bit::TIFR1::OCF1A;
+        if(tcnt == ocrNb) tifr |= reg::bit::TIFR1::OCF1B;
+        if(tcnt == ocrNc) tifr |= reg::bit::TIFR1::OCF1C;
+
         bool reached_phase_bottom = false;
         if(count_down)
         {
@@ -609,26 +639,20 @@ static void timer16_advance_ticks(
             tcnt += uint32_t(t);
         }
 
-        uint8_t compare_flags = 0;
         if(&timer == &cpu.timer3 && tcnt == ocrNa)
         {
             if(com3a == 1) toggle_portc6(cpu);
             if(com3a == 2) clear_portc6(cpu);
             if(com3a == 3) set_portc6(cpu);
         }
-        if(tcnt == ocrNa) compare_flags |= reg::bit::TIFR1::OCF1A;
-        if(tcnt == ocrNb) compare_flags |= reg::bit::TIFR1::OCF1B;
-        if(tcnt == ocrNc) compare_flags |= reg::bit::TIFR1::OCF1C;
         if(reached_phase_bottom)
-            timer.delayed_tifr_flags |= compare_flags | reg::bit::TIFR1::TOV1;
-        else
-            tifr |= compare_flags;
+            timer.delayed_tifr_flags |= reg::bit::TIFR1::TOV1;
     }
 
     timer.tcnt = tcnt & 0xffff;
     timer.count_down = count_down;
     set_word(cpu, timer.base_addr + 0x4, timer.tcnt);
-    set_timer_flags(cpu, timer.tifrN_addr, tifr);
+    set_timer_flags(cpu, timer.tifrN_addr, tifr, event_cycle);
 }
 
 static uint64_t timer16_next_ticks(
@@ -636,7 +660,8 @@ static uint64_t timer16_next_ticks(
 {
     if(!timer16_running(cpu, timer))
         return UINT64_MAX;
-    if(timer.compare_block_next_tick)
+    if(timer.compare_block_next_tick || timer.delayed_tifr_flags ||
+        timer.tcnt == timer.ocrNa || timer.tcnt == timer.ocrNb || timer.tcnt == timer.ocrNc)
         return 1;
 
     uint32_t update_tcycles = UINT32_MAX;
@@ -711,7 +736,7 @@ static void sync_reschedule(atmega32u4_t& cpu)
     cpu.peripheral_queue.reschedule(next, PQ_TIMER_SYNC);
 }
 
-static void sync_advance_to(atmega32u4_t& cpu, uint64_t target_cycle)
+static void sync_advance_segment(atmega32u4_t& cpu, uint64_t target_cycle)
 {
     if(target_cycle <= cpu.timer_sync.prev_update_cycle)
         return;
@@ -728,15 +753,15 @@ static void sync_advance_to(atmega32u4_t& cpu, uint64_t target_cycle)
     {
         if(timer0_running(cpu))
             timer0_advance_ticks(
-                cpu, ticks_from_sync_cycles(phase, cycles, cpu.timer0.divider));
+                cpu, ticks_from_sync_cycles(phase, cycles, cpu.timer0.divider), target_cycle);
         if(timer16_running(cpu, cpu.timer1))
             timer16_advance_ticks(
                 cpu, cpu.timer1,
-                ticks_from_sync_cycles(phase, cycles, cpu.timer1.divider));
+                ticks_from_sync_cycles(phase, cycles, cpu.timer1.divider), target_cycle);
         if(timer16_running(cpu, cpu.timer3))
             timer16_advance_ticks(
                 cpu, cpu.timer3,
-                ticks_from_sync_cycles(phase, cycles, cpu.timer3.divider));
+                ticks_from_sync_cycles(phase, cycles, cpu.timer3.divider), target_cycle);
 
         cpu.timer_sync.prescaler_cycle =
             uint32_t((phase + cycles) % SYNC_PRESCALER_PERIOD);
@@ -747,6 +772,19 @@ static void sync_advance_to(atmega32u4_t& cpu, uint64_t target_cycle)
     }
 
     cpu.timer_sync.prev_update_cycle = target_cycle;
+}
+
+static void sync_advance_to(atmega32u4_t& cpu, uint64_t target_cycle)
+{
+    // An instruction may finish after a timer deadline. Keep the original
+    // event cycle so its request can already be ready at the boundary.
+    while(cpu.timer_sync.next_update_cycle < target_cycle)
+    {
+        sync_advance_segment(cpu, cpu.timer_sync.next_update_cycle);
+        sync_refresh_configs(cpu, false);
+        sync_reschedule(cpu);
+    }
+    sync_advance_segment(cpu, target_cycle);
 }
 
 void atmega32u4_t::update_sync_timers()
@@ -809,7 +847,7 @@ void atmega32u4_t::timer0_handle_st_tcnt(atmega32u4_t& cpu, uint16_t ptr, uint8_
     sync_write_barrier(cpu);
     cpu.data[ptr] = x;
     cpu.timer0.tcnt = x;
-    cpu.timer0.compare_block_next_tick = timer0_running(cpu);
+    cpu.timer0.compare_block_next_tick = true;
     sync_refresh_configs(cpu, false);
     sync_reschedule(cpu);
 }
@@ -837,7 +875,7 @@ static void timer16_handle_st_regs(
         if(ptr == timer.base_addr + 0x4)
         {
             timer.tcnt = val;
-            timer.compare_block_next_tick = timer16_running(cpu, timer);
+            timer.compare_block_next_tick = true;
         }
         sync_refresh_configs(cpu, false);
         sync_reschedule(cpu);
@@ -1155,7 +1193,7 @@ static void timer4_tick_compare_blocked(atmega32u4_t& cpu, uint8_t& tifr)
     timer.tcnt = tcnt & 0x07ff;
 }
 
-static void timer4_advance_ticks(atmega32u4_t& cpu, uint64_t ticks)
+static void timer4_advance_ticks(atmega32u4_t& cpu, uint64_t ticks, uint64_t event_cycle)
 {
     auto& timer = cpu.timer4;
     uint8_t tifr = 0;
@@ -1242,7 +1280,7 @@ static void timer4_advance_ticks(atmega32u4_t& cpu, uint64_t ticks)
     timer.count_down = count_down;
 
     cpu.data[reg::addr::TCNT4] = uint8_t(timer.tcnt);
-    set_timer_flags(cpu, reg::addr::TIFR4, tifr);
+    set_timer_flags(cpu, reg::addr::TIFR4, tifr, event_cycle);
 }
 
 static uint64_t timer4_next_ticks(atmega32u4_t const& cpu)
@@ -1258,6 +1296,8 @@ static uint64_t timer4_next_ticks(atmega32u4_t const& cpu)
     uint32_t ocrNa = timer.enhc ? timer.ocrNa / 2 : timer.ocrNa;
     uint32_t ocrNb = timer.enhc ? timer.ocrNb / 2 : timer.ocrNb;
     uint32_t ocrNd = timer.enhc ? timer.ocrNd / 2 : timer.ocrNd;
+    if(timer.tcnt == ocrNa || timer.tcnt == ocrNb || timer.tcnt == ocrNd)
+        return 1;
     uint32_t update_tcycles = UINT32_MAX;
 
     if(timer.count_down)
@@ -1309,7 +1349,7 @@ static void timer4_reschedule(atmega32u4_t& cpu)
     cpu.peripheral_queue.reschedule(next, PQ_TIMER4);
 }
 
-static void timer4_advance_to(atmega32u4_t& cpu, uint64_t target_cycle)
+static void timer4_advance_segment(atmega32u4_t& cpu, uint64_t target_cycle)
 {
     auto& timer = cpu.timer4;
     if(target_cycle <= timer.prev_update_cycle)
@@ -1336,10 +1376,21 @@ static void timer4_advance_to(atmega32u4_t& cpu, uint64_t target_cycle)
         if(timer.divider != 0)
             timer.divider_cycle = uint32_t(
                 (timer.divider_cycle + source_ticks) % timer.divider);
-        timer4_advance_ticks(cpu, timer_ticks);
+        timer4_advance_ticks(cpu, timer_ticks, target_cycle);
     }
 
     timer.prev_update_cycle = target_cycle;
+}
+
+static void timer4_advance_to(atmega32u4_t& cpu, uint64_t target_cycle)
+{
+    while(cpu.timer4.next_update_cycle < target_cycle)
+    {
+        timer4_advance_segment(cpu, cpu.timer4.next_update_cycle);
+        timer4_refresh_config(cpu, false);
+        timer4_reschedule(cpu);
+    }
+    timer4_advance_segment(cpu, target_cycle);
 }
 
 void atmega32u4_t::update_timer4()

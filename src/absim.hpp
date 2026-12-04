@@ -640,6 +640,9 @@ struct atmega32u4_t
     pqueue peripheral_queue;
 
     static void st_handler_timsk(atmega32u4_t& cpu, uint16_t ptr, uint8_t x);
+    // Indexed by address relative to TIFR0, then by flag bit.
+    std::array<std::array<uint64_t, 8>, 5> timer_irq_ready;
+    uint8_t timer_interrupt_flags(uint32_t tifr_addr, uint8_t mask);
 
     // timer0/1/3 shared synchronous timer domain
     struct timer_sync_t
