@@ -70,6 +70,11 @@ void window_simulation(bool& open)
             Text("%dx faster", 1000 / app.simulation_slowdown);
         else
             Text("%dx slower", app.simulation_slowdown / 1000);
+#ifdef ARDENS_GDB_SERVER
+        bool const gdb_connected = gdb_server.connected();
+        if(gdb_connected) TextUnformatted("Execution is controlled by GDB.");
+        BeginDisabled(gdb_connected);
+#endif
         if(Button("Reset"))
         {
             app.emulator->debugger_state.paused = false;
@@ -275,6 +280,9 @@ void window_simulation(bool& open)
 
         if(!was_paused)
             EndDisabled();
+#ifdef ARDENS_GDB_SERVER
+        EndDisabled();
+#endif
     }
     End();
 }

@@ -96,6 +96,9 @@ void window_fx_data(bool& open)
             app.emulator->program_state.fxdata.clear();
             app.emulator->program_state.fxsave.clear();
             app.emulator->update_game_hash();
+#ifdef ARDENS_GDB_SERVER
+            gdb_server.disconnect();
+#endif
             app.emulator->reset();
             load_savedata();
         }

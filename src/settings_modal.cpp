@@ -168,6 +168,25 @@ void modal_settings()
                 if(SliderInt("##volume", &settings.volume, 0, 200, "%d%%"))
                     update_settings();
 
+#ifdef ARDENS_GDB_SERVER
+                TableNextRow();
+                TableSetColumnIndex(0);
+                AlignTextToFramePadding();
+                TextUnformatted("GDB Server Port");
+                TableSetColumnIndex(1);
+                bool const listening = gdb_server.listening();
+                BeginDisabled(listening);
+                SetNextItemWidth(-1.f);
+                if(InputInt("##gdb_server_port", &settings.gdb_server_port, 0))
+                {
+                    settings.gdb_server_port = std::clamp(settings.gdb_server_port, 1, 65535);
+                    update_settings();
+                }
+                EndDisabled();
+                if(listening && IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                    SetTooltip("Stop the server to change its port.");
+#endif
+
                 EndTable();
             }
             EndTabItem();

@@ -477,6 +477,13 @@ if(ARDENS_DEBUGGER)
     target_link_libraries(ardens_debugger_app PUBLIC ardensdebuggerlib)
     target_compile_definitions(ardens_debugger_app PUBLIC ARDENS_DEBUGGER_APP)
     target_link_libraries(ardens_debugger_app PRIVATE ardens_platform)
+    if(NOT EMSCRIPTEN)
+        target_sources(ardens_debugger_app PRIVATE src/gdb_server.cpp src/gdb_server.hpp)
+        target_compile_definitions(ardens_debugger_app PUBLIC ARDENS_GDB_SERVER)
+        if(WIN32)
+            target_link_libraries(ardens_debugger_app PRIVATE ws2_32)
+        endif()
+    endif()
     target_include_directories(ardens_debugger_app SYSTEM PUBLIC
         deps
         deps/imgui

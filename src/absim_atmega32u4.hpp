@@ -441,7 +441,7 @@ size_t atmega32u4_t::addr_to_disassembled_index(uint16_t addr)
     return (size_t)index;
 }
 
-ARDENS_FORCEINLINE uint32_t atmega32u4_t::advance_cycle()
+ARDENS_FORCEINLINE uint32_t atmega32u4_t::advance_cycle(bool* instruction_executed)
 {
     uint32_t cycles = 1;
     just_interrupted = false;
@@ -493,7 +493,7 @@ ARDENS_FORCEINLINE uint32_t atmega32u4_t::advance_cycle()
 #ifndef ARDENS_NO_DEBUGGER
             no_merged ||
 #endif
-            false)
+            instruction_executed)
         {
             just_read = 0xffffffff;
             just_written = 0xffffffff;
@@ -505,6 +505,7 @@ ARDENS_FORCEINLINE uint32_t atmega32u4_t::advance_cycle()
             auto const& i = decoded_prog[pc];
             prev_sreg = sreg;
             cycles = INSTR_MAP[i.func](*this, i);
+            if(instruction_executed) *instruction_executed = true;
             assert(cycles <= MAX_INSTR_CYCLES);
             cycle_count += cycles;
         }

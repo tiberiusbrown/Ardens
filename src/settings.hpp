@@ -122,6 +122,10 @@ struct settings_t
     int window_height = 0;
     bool window_maximized = false;
 
+#ifdef ARDENS_GDB_SERVER
+    int gdb_server_port = 1234;
+#endif
+
     bool recording_sameasdisplay = true;
 };
 

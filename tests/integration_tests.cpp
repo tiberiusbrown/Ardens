@@ -1731,6 +1731,36 @@ static int time_travel_test()
     return r;
 }
 
+static int debugger_step_test()
+{
+    auto target = std::make_unique<absim::arduboy_t>();
+    target->program_state.cfg.bootloader = false;
+    // NOP at word 0, then RJMP to itself at word 1.
+    std::istringstream program(":040000000000FFCF2E\n:00000001FF\n");
+    auto const error = target->load_file("debugger-step.hex", program);
+    if(!error.empty())
+    {
+        printf("   Debugger step fixture: %s\n", error.c_str());
+        return 1;
+    }
+    target->reset();
+    auto& cpu = target->core_state.cpu;
+    auto const start = cpu.cycle_count;
+    bool const nop = target->advance_instr() && cpu.pc == 1 && cpu.cycle_count == start + 1;
+    bool const self_jump = target->advance_instr() && cpu.pc == 1 && cpu.cycle_count == start + 3;
+
+    absim::instruction_breakpoints_t remote;
+    remote.set(1);
+    target->debugger_state.paused = false;
+    target->advance(absim::arduboy_t::PS_BUFFER, &remote);
+    bool const breakpoint = target->debugger_state.paused && cpu.pc == 1 &&
+        cpu.cycle_count == start + 5 && target->debugger_state.breakpoints.none();
+
+    bool const pass = nop && self_jump && breakpoint;
+    printf("   Debugger instruction step and remote breakpoint: %s\n", pass ? "PASS" : "FAIL");
+    return pass ? 0 : 1;
+}
+
 int spi_tests();
 
 #ifdef ARDENS_ELF_DEBUG
@@ -1749,6 +1779,7 @@ int main(int argc, char** argv)
     arduboy->peripherals.display.enable_filter = true;
 
     r |= spi_tests();
+    r |= debugger_step_test();
 
     printf("\nGrouped state tests...\n");
     r |= grouped_state_roundtrip_test();

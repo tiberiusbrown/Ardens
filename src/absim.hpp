@@ -1121,7 +1121,7 @@ struct atmega32u4_t
     void soft_reset(); // for WDT
 
     // execute at least one cycle (return how many cycles were executed)
-    uint32_t advance_cycle();
+    uint32_t advance_cycle(bool* instruction_executed);
 
     // update delayed peripheral states
     void update_all();
@@ -1566,10 +1566,12 @@ struct arduboy_profiler_state_t
     std::vector<arduboy_profiler_hotspot_t> hotspots_symbol;
 };
 
+using instruction_breakpoints_t = std::bitset<ARDUBOY_NUM_INSTRS>;
+
 struct arduboy_debugger_state_t
 {
     // breakpoints
-    std::bitset<ARDUBOY_NUM_INSTRS> breakpoints;
+    instruction_breakpoints_t breakpoints;
     std::bitset<atmega32u4_t::DATA_SIZE_BYTES> breakpoints_rd;
     std::bitset<atmega32u4_t::DATA_SIZE_BYTES> breakpoints_wr;
     bool allow_nonstep_breakpoints{};
@@ -1642,10 +1644,12 @@ struct arduboy_t
 
     void reset();
 
-    // advance at least one cycle (returns how many cycles were advanced)
-    uint32_t cycle();
+    // Advance at least one cycle. Requesting instruction status disables merging for this call.
+    uint32_t cycle(bool* instruction_executed = nullptr);
 
-    void advance_instr();
+    // Returns true when an instruction executed or execution hit an auto-break.
+    // A false result means the CPU is still waiting to execute an instruction.
+    bool advance_instr(unsigned max_iterations = 65536);
 
     // each cycle is 62.5 ns
     static constexpr uint64_t CYCLE_PS = 62500;
@@ -1654,7 +1658,7 @@ struct arduboy_t
     // advance by specified number of picoseconds
     // ratio is for display filtering: 1.0 means real time,
     // 0.1 means 10x slower
-    void advance(uint64_t ps);
+    void advance(uint64_t ps, instruction_breakpoints_t const* remote_breakpoints = nullptr);
 
     // returns an error string on error or empty string on success
     std::string load_file(char const* filename, std::istream& f, bool save = false);

@@ -9,6 +9,10 @@
 #include "absim.hpp"
 #include "settings.hpp"
 
+#ifdef ARDENS_GDB_SERVER
+#include "gdb_server.hpp"
+#endif
+
 #if defined(__x86_64__) || defined(_M_X64)
 #define ARDENS_ARCH "x64"
 #elif defined(i386) || defined(__i386__) || defined(__i386) || defined(_M_IX86)
@@ -159,7 +163,8 @@ std::string timestamped_filename(
 std::string preferred_title();
 void apply_runtime_settings(absim::arduboy_t& a);
 void advance_primary(uint64_t ps);
-void advance_primary_instr();
+bool advance_primary_instr(unsigned max_iterations = 65536);
+std::string load_primary_file(char const* filename, std::istream& input, bool save = false);
 void reset_primary_simulation();
 bool connect_linked_secondary_arduboy();
 void disconnect_linked_secondary_arduboy();

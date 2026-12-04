@@ -94,6 +94,9 @@ static void settings_read_line(
     ARDENS_INT_SETTING(window_width, 0, 100000);
     ARDENS_INT_SETTING(window_height, 0, 100000);
     ARDENS_BOOL_SETTING(window_maximized);
+#ifdef ARDENS_GDB_SERVER
+    ARDENS_INT_SETTING(gdb_server_port, 1, 65535);
+#endif
 
 #undef ARDENS_BOOL_SETTING
 #undef ARDENS_INT_SETTING
@@ -172,6 +175,9 @@ static void settings_write_all(ImGuiContext* ctx, ImGuiSettingsHandler* handler,
     ARDENS_INT_SETTING(window_width, 0, 100000);
     ARDENS_INT_SETTING(window_height, 0, 100000);
     ARDENS_BOOL_SETTING(window_maximized);
+#ifdef ARDENS_GDB_SERVER
+    ARDENS_INT_SETTING(gdb_server_port, 1, 65535);
+#endif
 
 #undef ARDENS_BOOL_SETTING
 #undef ARDENS_INT_SETTING

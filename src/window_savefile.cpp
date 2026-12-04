@@ -116,6 +116,9 @@ void window_savefile(bool& open)
             CloseCurrentPopup();
             if(app.emulator->core_state.cpu.decoded)
             {
+#ifdef ARDENS_GDB_SERVER
+                gdb_server.disconnect();
+#endif
                 app.emulator->reset();
                 load_savedata();
             }
