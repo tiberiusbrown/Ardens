@@ -45,41 +45,16 @@ jobs:
         sudo apt-get update
         sudo apt-get install -y libpulse-dev libgl1-mesa-dev
   
-    - name: Cache LLVM host
-      id: cache-llvm-host
-      uses: actions/cache@v4
-      with:
-        path: ${{github.workspace}}/build_llvm
-        key: web-cache-llvm-host-${{ hashFiles('cmake/patch_llvm.cmake', 'cmake/llvm-16-smallvector-cstdint.patch') }}
-  
-    - name: Build LLVM host
-      if: steps.cache-llvm-host.outputs.cache-hit != 'true'
-      run: |
-        wget -q https://github.com/llvm/llvm-project/releases/download/llvmorg-16.0.0/llvm-project-16.0.0.src.tar.xz
-        tar -xf llvm-project-16.0.0.src.tar.xz
-        cmake -DLLVM_SOURCE_DIR=llvm-project-16.0.0.src -P cmake/patch_llvm.cmake
-        cmake -B ${{github.workspace}}/build_llvm -DCMAKE_BUILD_TYPE=${{env.BUILD_TYPE}} -DLLVM_TARGETS_TO_BUILD=WebAssembly -DLLVM_ENABLE_PROJECTS="clang" -S llvm-project-16.0.0.src/llvm
-        export CMAKE_BUILD_PARALLEL_LEVEL=$(nproc)
-        cmake --build ${{github.workspace}}/build_llvm --config ${{env.BUILD_TYPE}} -- llvm-tblgen
-        cmake --build ${{github.workspace}}/build_llvm --config ${{env.BUILD_TYPE}} -- clang-tblgen
-      
     - name: Set up emsdk
       run: |
         git clone https://github.com/emscripten-core/emsdk.git ${{github.workspace}}/emsdk
         ${{github.workspace}}/emsdk/emsdk install 3.1.64
         ${{github.workspace}}/emsdk/emsdk activate 3.1.64
   
-    - name: Cache FetchContent
-      id: cache-fetchcontent
-      uses: actions/cache@v4
-      with:
-        path: ${{github.workspace}}/build/_deps
-        key: web-cache-fetchcontent
-  
     - name: Configure (JS)
       run: |
         source ${{github.workspace}}/emsdk/emsdk_env.sh
-        emcmake cmake -B ${{github.workspace}}/build -DCMAKE_BUILD_TYPE=${{env.BUILD_TYPE}}  -DLLVM_TABLEGEN=${{github.workspace}}/build_llvm/bin/llvm-tblgen -DCLANG_TABLEGEN=${{github.workspace}}/build_llvm/bin/clang-tblgen -DARDENS_WEB_JS=1
+        emcmake cmake -B ${{github.workspace}}/build -DCMAKE_BUILD_TYPE=${{env.BUILD_TYPE}} -DARDENS_WEB_JS=1
     
     - name: Build (JS)
       run: |
@@ -107,7 +82,7 @@ jobs:
     - name: Configure (WASM)
       run: |
         source ${{github.workspace}}/emsdk/emsdk_env.sh
-        emcmake cmake -B ${{github.workspace}}/build -DCMAKE_BUILD_TYPE=${{env.BUILD_TYPE}} -DLLVM_TABLEGEN=${{github.workspace}}/build_llvm/bin/llvm-tblgen -DCLANG_TABLEGEN=${{github.workspace}}/build_llvm/bin/clang-tblgen -DARDENS_WEB_JS=0
+        emcmake cmake -B ${{github.workspace}}/build -DCMAKE_BUILD_TYPE=${{env.BUILD_TYPE}} -DARDENS_WEB_JS=0
     
     - name: Build (WASM)
       run: |
@@ -178,13 +153,6 @@ jobs:
         sudo apt-get update
         sudo apt-get install -y libfuse2
   
-    - name: Cache FetchContent
-      id: cache-fetchcontent
-      uses: actions/cache@v4
-      with:
-        path: _deps
-        key: windows_x86-cache-fetchcontent
-    
     - name: HBB Build
       run: bash cmake/build_hbb.sh
   
@@ -208,13 +176,6 @@ jobs:
   
     - name: Configure
       run: cmake -D CMAKE_SYSTEM_VERSION=10.0.26100.0 -B ${{github.workspace}}/build -A Win32 -DCMAKE_BUILD_TYPE=${{env.BUILD_TYPE}}
-  
-    - name: Cache FetchContent
-      id: cache-fetchcontent
-      uses: actions/cache@v4
-      with:
-        path: ${{github.workspace}}/build/_deps
-        key: windows_x86-cache-fetchcontent
   
     - name: Build
       run: |
@@ -247,13 +208,6 @@ jobs:
   
     - name: Configure
       run: cmake -D CMAKE_SYSTEM_VERSION=10.0.26100.0 -B ${{github.workspace}}/build -A x64 -DCMAKE_BUILD_TYPE=${{env.BUILD_TYPE}}
-  
-    - name: Cache FetchContent
-      id: cache-fetchcontent
-      uses: actions/cache@v4
-      with:
-        path: ${{github.workspace}}/build/_deps
-        key: windows_x64-cache-fetchcontent
   
     - name: Build
       run: |
@@ -318,26 +272,8 @@ jobs:
       with:
         submodules: 'recursive'
   
-    - name: Cache LLVM host
-      id: cache-llvm-host
-      uses: actions/cache@v4
-      with:
-        path: ${{github.workspace}}/build_llvm
-        key: macos-arm64-cache-llvm-host-${{ hashFiles('cmake/patch_llvm.cmake', 'cmake/llvm-16-smallvector-cstdint.patch') }}
-  
-    - name: Build LLVM host
-      if: steps.cache-llvm-host.outputs.cache-hit != 'true'
-      run: |
-        wget -q https://github.com/llvm/llvm-project/releases/download/llvmorg-16.0.0/llvm-project-16.0.0.src.tar.xz
-        tar -xf llvm-project-16.0.0.src.tar.xz
-        cmake -DLLVM_SOURCE_DIR=llvm-project-16.0.0.src -P cmake/patch_llvm.cmake
-        cmake -B ${{github.workspace}}/build_llvm -DCMAKE_BUILD_TYPE=${{env.BUILD_TYPE}} -DLLVM_ENABLE_PROJECTS="clang" -S llvm-project-16.0.0.src/llvm
-        export CMAKE_BUILD_PARALLEL_LEVEL=$(sysctl -n hw.logicalcpu)
-        cmake --build ${{github.workspace}}/build_llvm --config ${{env.BUILD_TYPE}} -- llvm-tblgen
-        cmake --build ${{github.workspace}}/build_llvm --config ${{env.BUILD_TYPE}} -- clang-tblgen
-  
     - name: Configure
-      run: cmake -B ${{github.workspace}}/build -DCMAKE_BUILD_TYPE=${{env.BUILD_TYPE}} -DLLVM_TABLEGEN=${{github.workspace}}/build_llvm/bin/llvm-tblgen -DCLANG_TABLEGEN=${{github.workspace}}/build_llvm/bin/clang-tblgen
+      run: cmake -B ${{github.workspace}}/build -DCMAKE_BUILD_TYPE=${{env.BUILD_TYPE}}
   
     - name: Build
       run: |

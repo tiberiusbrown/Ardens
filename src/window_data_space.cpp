@@ -48,9 +48,9 @@ static void globals_usage()
     EndTooltip();
 }
 
-#ifdef ARDENS_LLVM
+#ifdef ARDENS_ELF_DEBUG
 static std::string dwarf_value_string_addr(
-    llvm::DWARFDie die, uint32_t addr, bool prog,
+    absim::dwarf_die die, uint32_t addr, bool prog,
     uint32_t bit_offset, uint32_t bit_size,
     absim::dwarf_value_base base = absim::dwarf_value_base::dec)
 {
@@ -63,7 +63,7 @@ static std::string dwarf_value_string_addr(
 
 static bool dwarf_symbol_tooltip(uint16_t addr, absim::elf_data_symbol_t const& sym, bool prog)
 {
-#ifdef ARDENS_LLVM
+#ifdef ARDENS_ELF_DEBUG
 
     if(!(addr >= sym.addr && addr < sym.addr + sym.size))
         return false;
@@ -74,14 +74,13 @@ static bool dwarf_symbol_tooltip(uint16_t addr, absim::elf_data_symbol_t const& 
 
     // just do a full search for global
     char const* name = nullptr;
-    llvm::DWARFDie type;
+    absim::dwarf_die type;
     for(auto const& kv : app.emulator->program_state.elf->globals)
     {
         auto const& g = kv.second;
         if(prog != g.text) continue;
-        auto* cu = dwarf->getCompileUnitForOffset(g.cu_offset);
-        if(!cu) continue;
-        type = cu->getDIEForOffset(g.type);
+        type = dwarf->die_at(g.type);
+        if(!type) continue;
         if(!(addr >= g.addr && addr < g.addr + absim::dwarf_size(type)))
             continue;
         name = kv.first.c_str();

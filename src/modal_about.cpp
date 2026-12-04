@@ -15,7 +15,6 @@ Drap and drop an [Arduboy game](https://community.arduboy.com/c/games/35) (hex/e
 *Libraries Used*
 ***
   * [sokol](https://github.com/floooh/sokol) (zlib)
-  * [LLVM Project](https://github.com/llvm/llvm-project) (Apache v2.0 with LLVM Exceptions) 
   * [Dear ImGui](https://github.com/ocornut/imgui) (MIT)
   * [ImPlot](https://github.com/epezent/implot) (MIT)
   * [imgui_markdown](https://github.com/juliettef/imgui_markdown) (zlib)

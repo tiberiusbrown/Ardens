@@ -65,7 +65,7 @@ if(MINGW)
     add_link_options(-s)
 endif()
 
-option(ARDENS_LLVM      "Build and link LLVM (enables loading ELF and debug info)" ON)
+option(ARDENS_ELF_DEBUG "Enable native AVR ELF and DWARF support in the debugger" ON)
 option(ARDENS_DEBUGGER  "Build debugger target" ON)
 option(ARDENS_LIB       "Build static library for emulator core" OFF)
 option(ARDENS_PLAYER    "Build player target" ON)
@@ -80,7 +80,6 @@ if(EMSCRIPTEN)
 endif()
 
 if(ARDENS_LIBRETRO)
-    set(ARDENS_LLVM      OFF)
     set(ARDENS_DEBUGGER  OFF)
     set(ARDENS_PLAYER    OFF)
     set(ARDENS_FLASHCART OFF)
@@ -156,74 +155,6 @@ if(ARDENS_SDL AND (ARDENS_PLAYER OR ARDENS_FLASHCART OR ARDENS_DEBUGGER OR ARDEN
     set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
     add_subdirectory(deps/SDL)
     disable_all_warnings(SDL3-static)
-endif()
-
-if(ARDENS_LLVM)
-	
-	# Avoid warning about DOWNLOAD_EXTRACT_TIMESTAMP in CMake 3.24:
-	if (CMAKE_VERSION VERSION_GREATER_EQUAL "3.24.0")
-		cmake_policy(SET CMP0135 NEW)
-	endif()
-
-    include(FetchContent)
-    find_package(Git REQUIRED)
-
-	message(STATUS "Fetching llvm-project")
-	FetchContent_Declare(
-		llvm-project
-		URL https://github.com/llvm/llvm-project/releases/download/llvmorg-16.0.0/llvm-project-16.0.0.src.tar.xz
-		PATCH_COMMAND "${CMAKE_COMMAND}" "-DGIT_EXECUTABLE=${GIT_EXECUTABLE}"
-		    "-DLLVM_SOURCE_DIR=<SOURCE_DIR>" -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/patch_llvm.cmake"
-		)
-
-    if(MSVC)
-        set(LLVM_USE_CRT_DEBUG          "MTd" CACHE STRING "" FORCE)
-        set(LLVM_USE_CRT_MINSIZEREL     "MT"  CACHE STRING "" FORCE)
-        set(LLVM_USE_CRT_RELEASE        "MT"  CACHE STRING "" FORCE)
-        set(LLVM_USE_CRT_RELWITHDEBINFO "MT"  CACHE STRING "" FORCE)
-        set(LLVM_BUILD_LLVM_C_DYLIB     OFF   CACHE BOOL   "" FORCE)
-    endif()
-    set(LLVM_BUILD_TESTS                   OFF CACHE BOOL   "" FORCE)
-    set(LLVM_BUILD_TOOLS                   OFF CACHE BOOL   "" FORCE)
-    set(LLVM_BUILD_UTILS                   OFF CACHE BOOL   "" FORCE)
-    set(LLVM_INCLUDE_TESTS                 OFF CACHE BOOL   "" FORCE)
-    set(LLVM_INCLUDE_TOOLS                 OFF CACHE BOOL   "" FORCE)
-    set(LLVM_INCLUDE_UTILS                 OFF CACHE BOOL   "" FORCE)
-    set(LLVM_INCLUDE_BENCHMARKS            OFF CACHE BOOL   "" FORCE)
-    set(LLVM_INCLUDE_DOCS                  OFF CACHE BOOL   "" FORCE)
-    set(LLVM_INCLUDE_EXAMPLES              OFF CACHE BOOL   "" FORCE)
-    set(LLVM_INCLUDE_RUNTIMES              OFF CACHE BOOL   "" FORCE)
-    set(LLVM_ENABLE_BINDINGS               OFF CACHE BOOL   "" FORCE)
-    set(LLVM_ENABLE_LIBEDIT                OFF CACHE BOOL   "" FORCE)
-    set(LLVM_ENABLE_LIBPFM                 OFF CACHE BOOL   "" FORCE)
-    set(LLVM_ENABLE_OCAMLDOC               OFF CACHE BOOL   "" FORCE)
-    set(LLVM_ENABLE_TIMESTAMPS             OFF CACHE BOOL   "" FORCE)
-    set(LLVM_ENABLE_TERMINFO               OFF CACHE BOOL   "" FORCE)
-    set(LLVM_ENABLE_ZLIB                   OFF CACHE BOOL   "" FORCE)
-    set(LLVM_ENABLE_ZSTD                   OFF CACHE BOOL   "" FORCE)
-    set(LLVM_ENABLE_LIBXML2                OFF CACHE BOOL   "" FORCE)
-    set(_ENABLE_LLVM_NATIVE_BUILD          OFF CACHE BOOL   "" FORCE)
-    set(LLVM_TARGETS_TO_BUILD              ";" CACHE STRING "" FORCE)
-    set(LLVM_EXPERIMENTAL_TARGETS_TO_BUILD ";" CACHE STRING "" FORCE)
-    if(EMSCRIPTEN)
-        set(LLVM_TARGET_ARCH "wasm64" CACHE STRING "" FORCE)
-        set(LLVM_NATIVE_ARCH "wasm64" CACHE STRING "" FORCE)
-        set(LLVM_HOST_TRIPLE "wasm64-unknown-emscripten" CACHE STRING "" FORCE)
-        set(LLVM_OPTIMIZED_TABLEGEN OFF CACHE BOOL "" FORCE)
-    endif()
-	
-	if(NOT llvm-project_POPULATED)
-		FetchContent_Populate(llvm-project)
-		add_subdirectory(${llvm-project_SOURCE_DIR}/llvm ${llvm-project_BINARY_DIR} EXCLUDE_FROM_ALL)
-	endif()
-
-    disable_all_warnings(LLVMCore)
-    disable_all_warnings(LLVMDebugInfoDWARF)
-    disable_all_warnings(LLVMDemangle)
-    disable_all_warnings(LLVMMCParser)
-    disable_all_warnings(LLVMObject)
-    disable_all_warnings(LLVMSupport)
-
 endif()
 
 set(EXEFLAG)
@@ -521,17 +452,17 @@ if(NOT ARDENS_LIBRETRO)
 
     add_library(ardensdebuggerlib STATIC .editorconfig ${ARDENS_SOURCES})
     configure_core_library(ardensdebuggerlib)
-    if(ARDENS_LLVM)
-        target_link_libraries(ardensdebuggerlib PUBLIC
-            LLVMDebugInfoDWARF
-            LLVMDemangle
+    if(ARDENS_ELF_DEBUG)
+        target_sources(ardensdebuggerlib PRIVATE
+            src/absim_binary_reader.hpp
+            src/absim_elf.hpp
+            src/absim_elf.cpp
+            src/absim_dwarf_constants.hpp
+            src/absim_dwarf_frame.cpp
+            src/absim_dwarf_reader.hpp
+            src/absim_dwarf_reader.cpp
             )
-        target_include_directories(ardensdebuggerlib SYSTEM PUBLIC
-            "$<TARGET_PROPERTY:LLVMDebugInfoDWARF,INCLUDE_DIRECTORIES>"
-            "$<TARGET_PROPERTY:LLVMDemangle,INCLUDE_DIRECTORIES>"
-            "$<TARGET_PROPERTY:LLVMObject,INCLUDE_DIRECTORIES>"
-            )
-        target_compile_definitions(ardensdebuggerlib PUBLIC -DARDENS_LLVM)
+        target_compile_definitions(ardensdebuggerlib PUBLIC ARDENS_ELF_DEBUG)
     endif()
 endif()
 
@@ -609,6 +540,7 @@ if(NOT ARDENS_LIBRETRO)
         .editorconfig
         tests/integration_tests.cpp
         tests/spi_tests.cpp
+        tests/elf_tests.cpp
         )
     target_link_libraries(integration_tests PRIVATE ardensdebuggerlib)
     target_compile_definitions(integration_tests PRIVATE
@@ -741,8 +673,6 @@ foreach(f ${version_files})
 endforeach()
 
 if(MSVC)
-    # Enable LTCG only for targets defined here, so LLVM and its host tools
-    # never inherit these flags.
     get_property(ardens_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
     foreach(target IN LISTS ardens_targets)
         get_target_property(target_type ${target} TYPE)

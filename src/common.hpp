@@ -282,7 +282,7 @@ void window_progmem(bool& open);
 void window_simulation(bool& open);
 void window_call_stack(bool& open);
 void window_symbols(bool& open);
-#ifdef ARDENS_LLVM
+#ifdef ARDENS_ELF_DEBUG
 void window_globals(bool& open);
 void window_locals(bool& open);
 #endif

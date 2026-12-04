@@ -105,7 +105,7 @@ void view_debugger()
                     ImGui::MenuItem("Call Stack", nullptr, &settings.open_call_stack);
                     ImGui::MenuItem("CPU Data Space", nullptr, &settings.open_data_space);
                     ImGui::MenuItem("CPU PROGMEM Space", nullptr, &settings.open_progmem);
-#ifdef ARDENS_LLVM
+#ifdef ARDENS_ELF_DEBUG
                     ImGui::MenuItem("Globals", nullptr, &settings.open_globals);
                     ImGui::MenuItem("Locals", nullptr, &settings.open_locals);
 #endif
@@ -195,7 +195,7 @@ void view_debugger()
             window_source(settings.open_source);
             window_disassembly(settings.open_disassembly);
             window_symbols(settings.open_symbols);
-#ifdef ARDENS_LLVM
+#ifdef ARDENS_ELF_DEBUG
             window_globals(settings.open_globals);
             window_locals(settings.open_locals);
 #endif

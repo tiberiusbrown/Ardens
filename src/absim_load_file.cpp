@@ -21,22 +21,9 @@
 #include <miniz_zip.h>
 #endif
 
-#ifdef ARDENS_LLVM
-#ifdef _MSC_VER
-#pragma warning(push, 1)
-#pragma warning(disable: 4244)
-#pragma warning(disable: 4624)
-#endif
-#include <llvm/DebugInfo/DWARF/DWARFContext.h>
-#include <llvm/DebugInfo/DWARF/DWARFCompileUnit.h>
-#include <llvm/DebugInfo/DWARF/DWARFDebugFrame.h>
-#include <llvm/DebugInfo/DWARF/DWARFDebugAbbrev.h>
-#include <llvm/Demangle/Demangle.h>
-#include <llvm/Object/ELFObjectFile.h>
+#ifdef ARDENS_ELF_DEBUG
 #include "absim_dwarf.hpp"
-#ifdef _MSC_VER
-#pragma warning(pop)
-#endif
+#include "absim_elf.hpp"
 #endif
 
 namespace absim
@@ -67,20 +54,6 @@ size_t elf_data_t::addr_to_disassembled_index(uint16_t addr)
 }
 
 elf_data_t::~elf_data_t() {}
-
-#ifdef ARDENS_LLVM
-static std::string demangle(char const* sym)
-{
-    size_t size = 0;
-    int status = -1;
-    char* t = llvm::itaniumDemangle(sym, nullptr, &size, &status);
-    if(status != 0)
-        return sym;
-    std::string r(t);
-    std::free(t);
-    return r;
-}
-#endif
 
 static int convert_hex_char(int c)
 {
@@ -337,17 +310,7 @@ static std::string load_hex(arduboy_t& a, std::string const& fname)
     return load_hex(a, f);
 }
 
-#ifdef ARDENS_LLVM
-struct Elf32_Sym
-{
-    uint32_t  st_name;
-    uint32_t  st_value;
-    uint32_t  st_size;
-    uint8_t   st_info;
-    uint8_t   st_other;
-    uint16_t  st_shndx;
-};
-
+#ifdef ARDENS_ELF_DEBUG
 static void try_insert_symbol(elf_data_t::map_type& m, elf_data_symbol_t& sym)
 {
     auto it = m.find(sym.addr);
@@ -395,182 +358,63 @@ static void add_file_to_elf(elf_data_t& elf,
         elf.source_lines[addr] = { elf.source_file_names[filename], line };
 }
 
-template<class T> T defval(llvm::Expected<T> e)
+static void load_elf_globals(
+    arduboy_t& a, elf_data_t& elf, std::string const& prefix, dwarf_die die)
 {
-    return e ? e.get() : T{};
-}
+    using namespace dwarf;
+    if(die.getTag() == DW_TAG_namespace || die.getTag() == DW_TAG_subprogram)
+    {
+        auto name = die.getTag() == DW_TAG_namespace ? dwarf_name(die) : dwarf_function_args_string(die);
+        auto scope = prefix + name + "::";
+        for(auto child : die)
+            load_elf_globals(a, elf, scope, child);
+        return;
+    }
+    if(die.getTag() != DW_TAG_variable) return;
+    auto name = die.getShortName();
+    auto type = die.getAttributeValueAsReferencedDie(DW_AT_type);
+    if(!name || !type) return;
 
-static void load_elf_debug_recurse_globals(
-    arduboy_t& a,
-    absim::elf_data_t& elf,
-    std::string prefix,
-    llvm::DWARFContext* dwarf_ctx,
-    llvm::DWARFUnit const* cu,
-    llvm::DWARFDie die)
-{
-    if(die.getTag() == llvm::dwarf::DW_TAG_namespace)
-    {
-        for(auto child : die)
+    auto qualified = prefix + name;
+    std::optional<uint64_t> address;
+    if(auto location = die.find(DW_AT_location))
+        if(auto block = location->getAsBlock())
         {
-            load_elf_debug_recurse_globals(
-                a, elf,
-                prefix + dwarf_name(die) + "::",
-                dwarf_ctx, cu, child);
+            dwarf_expression expression(*block, *die.unit());
+            dwarf_operation op;
+            while(expression.next(op))
+                if(op.code == DW_OP_addr)
+                    address = op.operand[0];
+            if(!expression.valid()) address.reset();
         }
-        return;
-    }
-    if(die.getTag() == llvm::dwarf::DW_TAG_subprogram)
-    {
-        for(auto child : die)
-        {
-            load_elf_debug_recurse_globals(
-                a, elf,
-                prefix + dwarf_function_args_string(die) + "::",
-                dwarf_ctx, cu, child);
-        }
-        return;
-    }
-    if(die.getTag() != llvm::dwarf::DW_TAG_variable) return;
-    elf_data_t::global_t g{};
-    g.addr = 0xffffffff;
-    g.type = 0xffffffff;
-    char const* name = die.getShortName();
-    if(!name) return;
-    g.cu_offset = cu->getOffset();
-    for(auto const& a : die.attributes())
-    {
-        if(a.Attr == llvm::dwarf::DW_AT_location)
-        {
-            auto opt = a.Value.getAsBlock();
-            if(!opt.has_value())
-                continue;
-            auto expr = *opt;
-            llvm::DataExtractor data(llvm::StringRef(
-                (char const*)expr.data(), expr.size()),
-                dwarf_ctx->isLittleEndian(), 0);
-            llvm::DWARFExpression e(
-                data, cu->getAddressByteSize(), cu->getFormParams().Format);
-            for(auto const& op : e)
+    if(!address)
+        for(auto const& symbol : elf.data_symbols)
+            if(symbol.second.name == qualified)
             {
-                if(op.getCode() == llvm::dwarf::DW_OP_addr)
-                    g.addr = (uint32_t)op.getRawOperand(0);
-            }
-        }
-        if(a.Attr == llvm::dwarf::DW_AT_type)
-            g.type = (uint32_t)a.Value.getAsReference().value_or(0xffffffff);
-        if(a.Attr == llvm::dwarf::DW_AT_decl_file)
-            g.file = (int)a.Value.getAsUnsignedConstant().value_or(0);
-        if(a.Attr == llvm::dwarf::DW_AT_decl_line)
-            g.line = (int)a.Value.getAsUnsignedConstant().value_or(0);
-    }
-    std::string sname = prefix + name;
-    if(g.addr == 0xffffffff)
-    {
-        // try to identify with data symbol
-        for(auto const& kv : elf.data_symbols)
-        {
-            if(kv.second.name == sname)
-            {
-                g.addr = 0x800000 + kv.second.addr;
+                address = avr_elf::ram_offset + symbol.second.addr;
                 break;
             }
-        }
-    }
-    if(g.addr == 0xffffffff) return;
-    if(g.type == 0xffffffff) return;
-    if(g.addr >= 0x800000)
-        g.addr -= 0x800000;
-    else
-        g.text = true;
-    if(g.text && g.addr >= a.core_state.cpu.prog.size()) return;
-    if(!g.text && g.addr >= a.core_state.cpu.data.size()) return;
-    elf.globals[sname] = g;
+    if(!address) return;
+    elf_data_t::global_t global{};
+    global.type = type.getOffset();
+    if(auto attr = die.find(DW_AT_decl_file))
+        global.file = int(attr->getAsUnsignedConstant().value_or(0));
+    if(auto attr = die.find(DW_AT_decl_line))
+        global.line = int(attr->getAsUnsignedConstant().value_or(0));
+    global.text = *address < avr_elf::ram_offset;
+    auto offset = global.text ? *address : *address - avr_elf::ram_offset;
+    auto const& cpu = a.core_state.cpu;
+    if(offset >= (global.text ? cpu.prog.size() : cpu.data.size())) return;
+    global.addr = uint32_t(offset);
+    elf.globals[qualified] = global;
 }
 
-static void load_elf_debug(
-    arduboy_t& a, absim::elf_data_t& elf,
-    llvm::object::ELFObjectFileBase* obj,
-    llvm::DWARFContext* dwarf_ctx)
+static void load_elf_debug(arduboy_t& a, elf_data_t& elf, dwarf_context const& debug)
 {
-    using namespace llvm;
-
     auto& cpu = a.core_state.cpu;
-
-#if 0
-    // get frame unwind info
-    if(auto frame_or_err = dwarf_ctx->getDebugFrame())
-    {
-        auto frame = frame_or_err.get();
-        for(auto const& e : *frame)
-        {
-            auto* fde = dyn_cast<dwarf::FDE>(&e);
-            if(!fde) continue;
-            auto pc_start = fde->getInitialLocation();
-            auto pc_size = fde->getAddressRange();
-            auto rows_or_err = dwarf::UnwindTable::create(fde);
-            if(!rows_or_err) continue;
-
-            absim::elf_data_t::frame_info_t fi;
-            fi.addr_lo = uint16_t(pc_start);
-            fi.addr_hi = uint16_t(pc_start + pc_size);
-
-            for(auto const& row : rows_or_err.get())
-            {
-                if(!row.hasAddress()) continue;
-                auto addr = row.getAddress();
-                auto const& cfa = row.getCFAValue();
-                auto reg = cfa.getRegister();
-                auto off = cfa.getOffset();
-                auto reglocs = row.getRegisterLocations();
-                absim::elf_data_t::frame_info_t::unwind_t u;
-                u.addr = (uint16_t)addr;
-                u.cfa_reg = (uint8_t)reg;
-                u.cfa_offset = (int16_t)off;
-                for(uint32_t i = 0; i < 32; ++i)
-                {
-                    auto loc = reglocs.getRegisterLocation(i);
-                    u.reg_offsets[i] = loc ? (int16_t)loc.getValue().getOffset() : INT16_MAX;
-                }
-                auto loc = reglocs.getRegisterLocation(36);
-                if(!loc) continue;
-                u.ra_offset = (int16_t)loc.getValue().getOffset();
-                fi.unwinds.push_back(u);
-            }
-            if(fi.unwinds.empty())
-                continue;
-            std::sort(fi.unwinds.begin(), fi.unwinds.end(),
-                [](auto const& a, auto const& b) { return a.addr < b.addr; });
-            if(fi.unwinds[0].addr != fi.addr_lo)
-                continue;
-            elf.frames.push_back(fi);
-        }
-    }
-    std::sort(elf.frames.begin(), elf.frames.end(),
-        [](auto const& a, auto const& b) { return a.addr_lo < b.addr_lo; });
-#endif
-
-    // find source lines for each address
-    for(size_t a = 0; a < cpu.last_addr; a += 2)
-    {
-        auto* cu = dwarf_ctx->getCompileUnitForAddress(a);
-        if(!cu) continue;
-        auto* tab = dwarf_ctx->getLineTableForUnit(cu);
-        if(!tab) continue;
-        auto& rows = tab->Rows;
-        auto r = llvm::DWARFDebugLine::Row();
-        r.Address = { a };
-        auto it = std::lower_bound(rows.begin(), rows.end(), r,
-            [](auto const& a, auto const& b) { return a.Address.Address < b.Address.Address; });
-        if(it == rows.end() || it->Address.Address != a)
-            continue;
-        if(!it->IsStmt) continue;
-        std::string source_file;
-        if(!tab->getFileNameByIndex(it->File, cu->getCompilationDir(),
-            llvm::DILineInfoSpecifier::FileLineInfoKind::AbsoluteFilePath,
-            source_file))
-            continue;
-        add_file_to_elf(elf, (uint16_t)a, source_file, (int)it->Line - 1);
-    }
+    for(auto const& row : debug.statement_lines())
+        if(row.address < cpu.last_addr && row.address % 2 == 0)
+            add_file_to_elf(elf, uint16_t(row.address), debug.source_paths()[row.file], int(row.line) - 1);
 
     // create intermixed asm with source/symbols
     {
@@ -651,167 +495,91 @@ static void load_elf_debug(
     }
 
     // track globals
-    for(auto const& cu : dwarf_ctx->compile_units())
-    {
-        auto const& u = cu->getUnitDIE();
-        for(auto const& v : u.children())
-        {
-            load_elf_debug_recurse_globals(a, elf, "", dwarf_ctx, cu.get(), v);
-        }
-    }
+    for(auto const& unit : debug.units())
+        for(auto die : debug.unit_die(unit))
+            load_elf_globals(a, elf, "", die);
 }
 
-static std::string load_elf(arduboy_t& a, std::istream& f, std::string const& fname)
+static std::string load_elf(arduboy_t& a, std::istream& f)
 {
-    using namespace llvm;
-
-    a.program_state.elf.reset();
-    auto& cpu = a.core_state.cpu;
-    memset(&cpu.prog, 0, sizeof(cpu.prog));
-    memset(&cpu.decoded_prog, 0, sizeof(cpu.decoded_prog));
-    memset(&cpu.disassembled_prog, 0, sizeof(cpu.disassembled_prog));
-    memset(&a.debugger_state.breakpoints, 0, sizeof(a.debugger_state.breakpoints));
-    memset(&a.debugger_state.breakpoints_rd, 0, sizeof(a.debugger_state.breakpoints_rd));
-    memset(&a.debugger_state.breakpoints_wr, 0, sizeof(a.debugger_state.breakpoints_wr));
-    bool found_text = false;
-
     auto elf_ptr = std::make_unique<elf_data_t>();
     auto& elf = *elf_ptr;
+    elf.fdata.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+    avr_elf image(elf.fdata);
+    if(!image.error().empty()) return std::string(image.error());
 
-    elf.fdata = std::vector<char>(
-        (std::istreambuf_iterator<char>(f)),
-        std::istreambuf_iterator<char>());
+    auto& cpu = a.core_state.cpu;
+    auto text_index = image.section_index(".text");
+    auto data_index = image.section_index(".data");
+    auto bss_index = image.section_index(".bss");
+    if(!text_index) return "ELF: No .text section";
+    auto const& text = image.section(text_index);
+    auto const& data = image.section(data_index);
+    auto const& bss = image.section(bss_index);
+    auto text_load = image.load_address(text, text.address);
+    if(text.contents.size() != text.size || text_load > cpu.prog.size() ||
+        text.size > cpu.prog.size() - text_load)
+        return "ELF: invalid .text section";
+    // A linker script may emit .data as NOBITS when it only reserves SRAM.
+    auto text_end = text_load + text.size;
+    auto data_size = data.has_file_bytes() ? data.size : 0;
+    auto data_load = data_size ? image.load_address(data, text_end) : text_end;
+    if(data.contents.size() != data_size || data_load > cpu.prog.size() ||
+        data_size > cpu.prog.size() - data_load || data_load < text_end)
+        return "ELF: invalid .data load address";
 
-    MemoryBufferRef mbuf(
-        { elf.fdata.data(), elf.fdata.size() },
-        { fname.c_str(), fname.size() });
-
-    switch(identify_magic(mbuf.getBuffer()))
+    auto ram_bounds = [&](avr_elf_section const& section, uint16_t& begin, uint16_t& end)
     {
-    case file_magic::elf:
-    case file_magic::elf_relocatable:
-    case file_magic::elf_executable:
-    case file_magic::elf_shared_object:
-    case file_magic::elf_core:
-        break;
-    default:
-        return "ELF: non-ELF magic";
-    }
-    auto bin_or_err = llvm::object::ObjectFile::createELFObjectFile(mbuf);
-    if(!bin_or_err) return "ELF: could not load file";
+        if(section.address < avr_elf::ram_offset) return false;
+        auto start = section.address - avr_elf::ram_offset;
+        if(start > cpu.data.size() || section.size > cpu.data.size() - start) return false;
+        begin = uint16_t(start);
+        end = uint16_t(start + section.size);
+        return true;
+    };
+    if(data_index && !ram_bounds(data, elf.data_begin, elf.data_end)) return "ELF: invalid .data bounds";
+    if(bss_index && !ram_bounds(bss, elf.bss_begin, elf.bss_end)) return "ELF: invalid .bss bounds";
 
-    auto* obj = dyn_cast<object::ELFObjectFileBase>(bin_or_err->get());
-
-    if(!obj)
-        return "ELF: could not load object file";
-
-    if(obj->getEMachine() != 0x0053)
-        return "ELF: machine not EM_AVR";
-
-    constexpr uint32_t ram_offset = 0x800000;
-
-    object::SectionRef sec_data;
-    object::SectionRef sec_bss;
-    object::SectionRef sec_text;
-
-    for(auto const& section : obj->sections())
-    {
-        auto name = defval(section.getName());
-        auto data = defval(section.getContents());
-        auto addr = section.getAddress();
-        auto size = section.getSize();
-        if(!name.data() || !data.data()) continue;
-
-        if(name == ".text")
-        {
-            sec_text = section;
-            if(size > cpu.prog.size())
-                return "ELF: Section .text too large";
-            memcpy(cpu.prog.data(), data.data(), array_bytes(data));
-            cpu.last_addr = (uint16_t)size;
-            found_text = true;
-        }
-
-        if(name == ".data")
-        {
-            sec_data = section;
-            elf.data_begin = uint16_t(addr - ram_offset);
-            elf.data_end = uint16_t(elf.data_begin + size);
-        }
-
-        if(name == ".bss")
-        {
-            sec_bss = section;
-            elf.bss_begin = uint16_t(addr - ram_offset);
-            elf.bss_end = uint16_t(elf.bss_begin + size);
-        }
-
-    }
-
-    cpu.stack_check = 0x100;
-    if(sec_bss.getObject())
-        cpu.stack_check = std::max<uint32_t>(cpu.stack_check, elf.bss_end);
-    if(sec_data.getObject())
-        cpu.stack_check = std::max<uint32_t>(cpu.stack_check, elf.data_end);
-
-    if(!found_text)
-        return "ELF: No .text section";
-
-    // copy data
-    if(sec_data.getObject())
-    {
-        auto size = sec_data.getSize();
-        auto data = defval(sec_data.getContents());
-        if(cpu.last_addr + size > cpu.prog.size())
-            return "ELF: text+data too large";
-        if(size > 0)
-            memcpy(&cpu.prog[cpu.last_addr], data.data(), size);
-        cpu.last_addr += (uint16_t)size;
-    }
-
+    a.debugger_state.breakpoints = {};
+    a.debugger_state.breakpoints_rd = {};
+    a.debugger_state.breakpoints_wr = {};
+    cpu.prog.fill(0);
+    cpu.decoded_prog.fill({});
+    cpu.disassembled_prog.fill({});
+    cpu.stack_check = std::max<uint32_t>({ 0x100, elf.data_end, elf.bss_end });
+    if(!text.contents.empty())
+        memcpy(cpu.prog.data() + text_load, text.contents.data(), text.contents.size());
+    if(!data.contents.empty())
+        memcpy(cpu.prog.data() + data_load, data.contents.data(), data.contents.size());
+    cpu.last_addr = uint16_t(data_load + data_size);
     cpu.decode();
 
-    for(auto const& symbol : obj->symbols())
+    for(auto const& symbol : image.symbols())
     {
-        auto name = defval(symbol.getName());
-        auto addr = defval(symbol.getAddress());
-        auto type = defval(symbol.getType());
-        auto flags = defval(symbol.getFlags());
-        auto sec_or_err = symbol.getSection();
-        if(!sec_or_err) continue;
-        auto sec = sec_or_err.get();
-        auto size = symbol.getSize();
-        if(!name.data())
+        if(symbol.section != text_index && symbol.section != data_index && symbol.section != bss_index)
             continue;
-        if(*sec != sec_text && *sec != sec_data && *sec != sec_bss)
+        if(symbol.type != avr_elf::symbol_notype && symbol.type != avr_elf::symbol_object &&
+            symbol.type != avr_elf::symbol_function)
             continue;
 
-        switch(type)
-        {
-        case object::SymbolRef::Type::ST_Unknown:
-        case object::SymbolRef::Type::ST_Data:
-        case object::SymbolRef::Type::ST_Function:
-            break;
-        default:
-            continue;
-        }
-
-        bool is_text = (sec == sec_text);
+        bool is_text = symbol.section == text_index;
+        auto addr = uint64_t(symbol.address);
         if(!is_text)
         {
-            addr -= ram_offset;
-            if(addr >= 2560) continue;
+            if(addr < avr_elf::ram_offset) continue;
+            addr -= avr_elf::ram_offset;
         }
+        auto limit = is_text ? cpu.prog.size() : cpu.data.size();
+        if(addr >= limit || symbol.size > limit - addr) continue;
 
-        elf_data_symbol_t sym;
-        sym.name = demangle(name.data());
-        sym.addr = (uint16_t)addr;
-        sym.size = (uint16_t)size;
-        sym.color_index = 0;
-        sym.global = (flags & object::SymbolRef::Flags::SF_Global) != 0;
-        sym.weak   = (flags & object::SymbolRef::Flags::SF_Weak) != 0;
-        sym.notype = (type == object::SymbolRef::Type::ST_Unknown);
-        sym.object = (type == object::SymbolRef::Type::ST_Data);
+        elf_data_symbol_t sym{};
+        sym.name = avr_symbol_name(symbol.name);
+        sym.addr = uint16_t(addr);
+        sym.size = uint16_t(symbol.size);
+        sym.global = symbol.binding != avr_elf::symbol_local;
+        sym.weak = symbol.binding == avr_elf::symbol_weak;
+        sym.notype = symbol.type == avr_elf::symbol_notype;
+        sym.object = symbol.type == avr_elf::symbol_object;
         try_insert_symbol(is_text ? elf.text_symbols : elf.data_symbols, sym);
     }
 
@@ -859,24 +627,12 @@ static std::string load_elf(arduboy_t& a, std::istream& f, std::string const& fn
         }
     }
 
-    // load debug info
-    auto dwarf_ctx = DWARFContext::create(*obj);
-    load_elf_debug(a, elf, obj, dwarf_ctx.get());
-
-    elf.obj.swap(bin_or_err.get());
-    elf.dwarf_ctx.swap(dwarf_ctx);
-    a.program_state.elf.swap(elf_ptr);
-
-    return "";
+    elf.dwarf_ctx = std::make_unique<dwarf_context>(image);
+    load_elf_debug(a, elf, *elf.dwarf_ctx);
+    a.program_state.elf = std::move(elf_ptr);
+    return {};
 }
 
-static std::string load_elf(arduboy_t& a, std::string const& fname)
-{
-    std::ifstream f(fname, std::ios::binary);
-    if(f.fail())
-        return "ELF: Could not open file";
-    return load_elf(a, f, fname);
-}
 #endif
 
 static bool fx_payload_too_large(size_t fxdata_size, size_t fxsave_size)
@@ -1190,7 +946,7 @@ static load_file_type_t detect_load_file_type(std::string const& filename)
     if(ext == ".save") return load_file_type_t::SAVE;
     if(ext == ".hex") return load_file_type_t::HEX;
     if(ext == ".bin") return load_file_type_t::BIN;
-#ifdef ARDENS_LLVM
+#ifdef ARDENS_ELF_DEBUG
     if(ext == ".elf") return load_file_type_t::ELF;
 #endif
 #ifndef ARDENS_NO_ARDUBOY_FILE
@@ -1402,12 +1158,12 @@ std::string arduboy_t::load_file(char const* filename, std::istream& f, bool sav
         }
         return r;
 
-#ifdef ARDENS_LLVM
+#ifdef ARDENS_ELF_DEBUG
     case load_file_type_t::ELF:
         flashcart_loaded = false;
         reset();
         device_type.clear();
-        r = load_elf(*this, f, fname);
+        r = load_elf(*this, f);
         if(r.empty())
         {
             check_for_fx_usage_in_prog(*this);

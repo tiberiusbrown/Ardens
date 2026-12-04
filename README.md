@@ -42,7 +42,7 @@ Ardens builds several related targets:
 
 - AVR/ATmega32U4 Arduboy simulation with Arduboy, Arduboy FX, FX dev kit, and Arduboy Mini FX-port modes.
 - Program loading from Intel HEX, ELF, `.arduboy` packages, FX `.bin` data, and Ardens snapshots.
-- Debug information support from ELF/DWARF when built with LLVM.
+- Native ELF loading and source-level debugging for linked AVR ELF32 firmware with embedded DWARF 2–5.
 - Instruction-level profiler with inclusive CPU load and raw cycle count views.
 - Live CPU usage graph, disassembly, source view, symbols, globals, locals, and call stack.
 - RAM and register inspector with live editing, stack tracking, data breakpoints, and display-buffer visualization.
@@ -194,10 +194,10 @@ cmake -B build -A x64 -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release
 ```
 
-The default build enables LLVM support. CMake downloads LLVM 16.0.0 through `FetchContent` so Ardens can load ELF files and debug information. To build faster without ELF/DWARF support:
+The debugger includes native ELF/DWARF support by default. To disable it:
 
 ```sh
-cmake -B build -DCMAKE_BUILD_TYPE=Release -DARDENS_LLVM=OFF
+cmake -B build -DCMAKE_BUILD_TYPE=Release -DARDENS_ELF_DEBUG=OFF
 cmake --build build --config Release
 ```
 
@@ -207,12 +207,12 @@ Linux desktop builds require the usual C++/CMake toolchain plus graphics/audio d
 
 | Option | Default | Description |
 | --- | --- | --- |
-| `ARDENS_LLVM` | `ON` | Build/link LLVM support for ELF and DWARF debug info. |
+| `ARDENS_ELF_DEBUG` | `ON` | Enable native AVR ELF and DWARF support in the debugger. |
 | `ARDENS_DEBUGGER` | `ON` | Build the full `Ardens` debugger. |
 | `ARDENS_PLAYER` | `ON` | Build `ArdensPlayer`. |
 | `ARDENS_FLASHCART` | `ON` | Build `ArdensFlashcart`. |
 | `ARDENS_LIB` | `OFF` | Build the emulator core static library. |
-| `ARDENS_LIBRETRO` | `OFF` | Build the libretro core. Disables desktop app targets and LLVM. |
+| `ARDENS_LIBRETRO` | `OFF` | Build the libretro core. Disables desktop app targets. |
 | `ARDENS_DIST` | `OFF` | Build standalone distributable players from `dist/*.arduboy`. |
 | `ARDENS_BENCHMARK` | `OFF` | Build benchmark executables. |
 | `ARDENS_CYCLES` | `OFF` | Build the cycle-counting utility. |
@@ -224,7 +224,7 @@ Linux desktop builds require the usual C++/CMake toolchain plus graphics/audio d
 Build and run the integration and command-line parsing tests:
 
 ```sh
-cmake -B build-tests -DCMAKE_BUILD_TYPE=Release -DARDENS_LLVM=OFF -DARDENS_DEBUGGER=OFF -DARDENS_PLAYER=OFF -DARDENS_LIBRETRO=OFF
+cmake -B build-tests -DCMAKE_BUILD_TYPE=Release -DARDENS_DEBUGGER=OFF -DARDENS_PLAYER=OFF -DARDENS_LIBRETRO=OFF
 cmake --build build-tests --config Release --target integration_tests cli_args_tests
 ./build-tests/integration_tests
 ./build-tests/cli_args_tests
@@ -256,8 +256,6 @@ emcmake cmake -B build-web -DCMAKE_BUILD_TYPE=Release -DARDENS_WEB_JS=OFF
 cmake --build build-web --config Release --target Ardens ArdensPlayer ArdensFlashcart
 ```
 
-When LLVM is enabled for web builds, LLVM tablegen tools must be available for the host build. See `.github/workflows/check.yml` for the exact CI sequence.
-
 ## Libretro Core
 
 Build the libretro core with:
@@ -274,7 +272,7 @@ The libretro core supports `.hex` and `.arduboy` content, savestates, and no BIO
 Place one or more `.arduboy` packages in `dist/`, then build with `ARDENS_DIST=ON`. Each package is embedded into its own standalone player target.
 
 ```sh
-cmake -B dist/build -DARDENS_LLVM=OFF -DARDENS_DEBUGGER=OFF -DARDENS_PLAYER=OFF -DARDENS_DIST=ON -DCMAKE_BUILD_TYPE=Release
+cmake -B dist/build -DARDENS_ELF_DEBUG=OFF -DARDENS_DEBUGGER=OFF -DARDENS_PLAYER=OFF -DARDENS_DIST=ON -DCMAKE_BUILD_TYPE=Release
 cmake --build dist/build --config Release
 ```
 
@@ -303,7 +301,6 @@ Ardens uses the following third-party libraries:
 
 - [SDL](https://github.com/libsdl-org/SDL) - zlib
 - [sokol](https://github.com/floooh/sokol) - zlib
-- [LLVM Project](https://github.com/llvm/llvm-project) - Apache 2.0 with LLVM Exceptions
 - [Dear ImGui](https://github.com/ocornut/imgui) - MIT
 - [ImPlot](https://github.com/epezent/implot) - MIT
 - [imgui_markdown](https://github.com/juliettef/imgui_markdown) - zlib
