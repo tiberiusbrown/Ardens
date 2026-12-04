@@ -31,9 +31,9 @@ struct version_t
     uint32_t major;
     uint32_t minor;
     uint32_t patch;
-    constexpr bool operator!=(version_t const& v) const
+    constexpr bool operator==(version_t const& v) const
     {
-        return major != v.major || minor != v.minor || patch != v.patch;
+        return major == v.major && minor == v.minor && patch == v.patch;
     }
     template<class A> void serialize(A& a)
     {
@@ -48,7 +48,15 @@ constexpr version_t VERSION_INFO =
     ARDENS_VERSION_PATCH
 };
 
-constexpr version_t SNAPSHOT_VERSION = { 0, 25, 12 };
+constexpr version_t LEGACY_SPI_SNAPSHOT_VERSION = { 0, 25, 0 };
+constexpr version_t SPI_SNAPSHOT_VERSION = { 0, 25, 12 };
+constexpr version_t SNAPSHOT_VERSION = { 0, 25, 14 };
+
+static bool supported_snapshot_version(version_t const& version)
+{
+    return version == SNAPSHOT_VERSION || version == SPI_SNAPSHOT_VERSION ||
+        version == LEGACY_SPI_SNAPSHOT_VERSION;
+}
 
 static std::string version_str(version_t const& v)
 {
@@ -218,7 +226,7 @@ public:
 };
 
 template<class Archive>
-static std::string serdes_savestate(Archive& ar, arduboy_t& a)
+static std::string serdes_savestate(Archive& ar, arduboy_t& a, version_t const& version = SNAPSHOT_VERSION)
 {
     ar(a.core_state.cpu.data);
     ar(a.core_state.cpu.active);
@@ -255,14 +263,35 @@ static std::string serdes_savestate(Archive& ar, arduboy_t& a)
 
     ar(a.core_state.cpu.spsr_read_after_transmit);
     ar(a.core_state.cpu.spi_busy);
-    ar(a.core_state.cpu.spi_wcol_read);
-    ar(a.core_state.cpu.spi_fast_transfer);
+    bool const legacy_spi = version == LEGACY_SPI_SNAPSHOT_VERSION;
+    if(legacy_spi)
+    {
+        bool unused_busy_clear = false;
+        bool unused_latch_read = false;
+        ar(unused_busy_clear, unused_latch_read);
+    }
+    else
+    {
+        ar(a.core_state.cpu.spi_wcol_read);
+        ar(a.core_state.cpu.spi_fast_transfer);
+    }
     ar(a.core_state.cpu.spi_data_latched);
     ar(a.core_state.cpu.spi_data_byte);
     ar(a.core_state.cpu.spi_datain_byte);
     ar(a.core_state.cpu.spi_done_cycle);
     ar(a.core_state.cpu.spi_transmit_zero_cycle);
-    ar(a.core_state.cpu.spi_flag_cycle);
+    if(legacy_spi)
+    {
+        // Complete any transfer already in progress at its saved deadline.
+        auto& cpu = a.core_state.cpu;
+        cpu.spi_fast_transfer = false;
+        cpu.spi_data_latched = false;
+        cpu.spi_flag_cycle = UINT64_MAX;
+        cpu.spi_wcol_read = cpu.spsr_read_after_transmit &&
+            (cpu.data[reg::addr::SPSR] & reg::bit::SPSR::WCOL);
+    }
+    else
+        ar(a.core_state.cpu.spi_flag_cycle);
     ar(a.core_state.cpu.spi_clock_cycles);
 
     ar(a.core_state.cpu.twi_prev_cycle);
@@ -398,12 +427,16 @@ static std::string serdes_savestate(Archive& ar, arduboy_t& a)
     ar(a.program_state.device_type);
     ar(a.peripherals.prev_display_reset);
     ar(a.core_state.ps_rem);
+    if(version == SNAPSHOT_VERSION)
+        ar(a.core_state.cpu.timer_irq_ready);
+    else
+        a.core_state.cpu.timer_irq_ready = {};
 
     return "";
 }
 
 template<bool is_load, class Archive>
-static std::string serdes_snapshot(Archive& ar, arduboy_t& a)
+static std::string serdes_snapshot(Archive& ar, arduboy_t& a, version_t const& version = SNAPSHOT_VERSION)
 {
     ar(a.program_state.prog_filename);
     ar(a.program_state.prog_filedata);
@@ -456,7 +489,7 @@ static std::string serdes_snapshot(Archive& ar, arduboy_t& a)
     ar(a.program_state.cfg.usb_bus_state);
     ar(a.program_state.flashcart_loaded);
 
-    serdes_savestate(ar, a);
+    serdes_savestate(ar, a, version);
 
     // time-travel debugging history
     ar(a.debugger_state.input_history);
@@ -506,7 +539,7 @@ std::string arduboy_t::load_savestate(std::istream& f)
     ar(version);
     if(ar.adapter().error() != bitsery::ReaderError::NoError)
         return "Snapshot: invalid header";
-    if(version != SNAPSHOT_VERSION)
+    if(!supported_snapshot_version(version))
         return "Snapshot: incompatible version (created with " + version_str(version) + ")";
 
     std::vector<uint8_t> backup;
@@ -516,7 +549,7 @@ std::string arduboy_t::load_savestate(std::istream& f)
         if(!br.empty()) return br;
     }
 
-    auto r = serdes_savestate(ar, *this);
+    auto r = serdes_savestate(ar, *this, version);
     if(!r.empty())
     {
         bitsery::Deserializer<bitsery::InputBufferAdapter<std::vector<uint8_t>>> bak(
@@ -591,6 +624,7 @@ std::string arduboy_t::load_snapshot(std::istream& f)
 
     std::istringstream ss;
     uint32_t dst_size = 0;
+    version_t version{};
 
     {
         bitsery::Deserializer<StreamAdapter> ar(f);
@@ -602,11 +636,10 @@ std::string arduboy_t::load_snapshot(std::istream& f)
         if(id != SNAPSHOT_ID)
             return "Snapshot: invalid identifier";
 
-        version_t version{};
         ar(version);
         if(ar.adapter().error() != bitsery::ReaderError::NoError)
             return "Snapshot: invalid header";
-        if(version != SNAPSHOT_VERSION)
+        if(!supported_snapshot_version(version))
             return "Snapshot: incompatible version (created with " + version_str(version) + ")";
 
         ar(dst_size);
@@ -636,7 +669,7 @@ std::string arduboy_t::load_snapshot(std::istream& f)
 
         bitsery::Deserializer<BufferAdapter> ar(dst.begin(), dst.end());
         core_state.cpu.reset();
-        auto r = serdes_snapshot<true>(ar, *this);
+        auto r = serdes_snapshot<true>(ar, *this, version);
         if(!r.empty())
         {
             bitsery::Deserializer<BufferAdapter> bak(backup.begin(), backup.end());

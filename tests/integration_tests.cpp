@@ -1,5 +1,6 @@
 #include <absim.hpp>
 
+#include <algorithm>
 #include <cstdio>
 #include <fstream>
 #include <memory>
@@ -159,6 +160,73 @@ static int serial_output_test(char const* name, char const* expected_filename)
         printf("      actual:\n%s", actual.c_str());
     }
     return pass ? 0 : 1;
+}
+
+static std::string read_interrupt_report(absim::atmega32u4_t const& cpu)
+{
+    constexpr std::array<uint8_t, 4> magic = { 'I', 'R', 'Q', '1' };
+    constexpr size_t rows = 8;
+    constexpr size_t stride = 22;
+    auto first = std::search(cpu.data.begin() + 0x100, cpu.data.end(), magic.begin(), magic.end());
+    if(size_t(cpu.data.end() - first) < magic.size() + rows * stride) return {};
+    first += magic.size();
+
+    std::string text;
+    for(size_t row = 0; row < rows; ++row, first += stride)
+    {
+        auto end = std::find(first, first + stride, 0);
+        if(end == first + stride) return {};
+        while(end != first && end[-1] == ' ') --end;
+        if(end != first)
+        {
+            text.append(first, end);
+            text += '\n';
+        }
+    }
+    return text;
+}
+
+static int interrupt_timing_tests()
+{
+    int result = 0;
+    for(char const* probe : { "latency", "enable", "phase", "priority" })
+    {
+        std::string stem = std::string(TESTS_DIR "/interrupt_timing/interrupt_") + probe;
+        std::ifstream expected_file(stem + ".fx-c.txt");
+        std::stringstream expected_text;
+        expected_text << expected_file.rdbuf();
+        auto const expected = normalize_line_endings(expected_text.str());
+        for(bool no_merged : { false, true })
+        {
+            auto device = std::make_unique<absim::arduboy_t>();
+            device->program_state.cfg.bootloader = false;
+            device->program_state.cfg.usb_bus_state = absim::USB_BUS_DISCONNECTED;
+            std::ifstream hex(stem + ".hex");
+            auto load_error = device->load_file("interrupt.hex", hex);
+            auto& cpu = device->core_state.cpu;
+            cpu.no_merged = no_merged;
+            std::string actual;
+            for(int ms = 0; load_error.empty() && actual.empty() && ms < 100; ++ms)
+            {
+                // advance() chooses its own dispatch mode from debugger state.
+                uint64_t deadline = cpu.cycle_count + 16000;
+                while(cpu.cycle_count < deadline) device->cycle();
+                cpu.sound_buffer.clear();
+                actual = read_interrupt_report(cpu);
+            }
+
+            bool pass = !expected.empty() && actual == expected;
+            printf("   interrupt_%-8s (%s) : %s\n", probe,
+                no_merged ? "ordinary" : "merged", pass ? "PASS" : "FAIL");
+            if(!pass)
+            {
+                result = 1;
+                printf("      FX-C:\n%s      Ardens:\n%s%s\n", expected.c_str(),
+                    actual.c_str(), load_error.c_str());
+            }
+        }
+    }
+    return result;
 }
 
 static void advance(int ms)
@@ -900,6 +968,7 @@ static bool same_cpu_state(absim::atmega32u4_t const& a, absim::atmega32u4_t con
         same_timer16(a.timer1, b.timer1) &&
         same_timer16(a.timer3, b.timer3) &&
         same_timer10(a.timer4, b.timer4) &&
+        a.timer_irq_ready == b.timer_irq_ready &&
         a.pll_prev_cycle == b.pll_prev_cycle &&
         a.pll_lock_cycle == b.pll_lock_cycle &&
         a.pll_num12 == b.pll_num12 &&
@@ -1415,6 +1484,37 @@ static int full_snapshot_test()
     return r ? 1 : 0;
 }
 
+static int legacy_snapshot_test()
+{
+    // Captured with release v0.25.11 and v0.25.13 while transmitting 0xA6 at
+    // F_CPU/2. The embedded ROM is a two-instruction loop with no SPI writes.
+    int result = 0;
+    for(char const* version : { "0.25.0", "0.25.12" })
+    {
+        auto device = std::make_unique<absim::arduboy_t>();
+        std::string path = std::string(TESTS_DIR "/snapshot_compatibility/") + version + ".snapshot";
+        std::ifstream file(path, std::ios::binary);
+        auto error = device->load_snapshot(file);
+        auto const& cpu = device->core_state.cpu;
+        bool pass = error.empty() && cpu.spi_busy && cpu.spi_data_byte == 0xa6;
+        if(pass)
+        {
+            while(cpu.cycle_count < 40) device->cycle();
+            pass = !cpu.spi_busy && (cpu.data[absim::reg::addr::SPSR] & absim::reg::bit::SPSR::SPIF);
+        }
+        printf("   legacy snapshot %-14s : %s\n", version, pass ? "PASS" : "FAIL");
+        if(!pass)
+        {
+            if(!error.empty()) printf("      %s\n", error.c_str());
+            else printf("      cycle=%llu, busy=%d, TX=%02X, SPSR=%02X\n",
+                (unsigned long long)cpu.cycle_count, cpu.spi_busy, cpu.spi_data_byte,
+                cpu.data[absim::reg::addr::SPSR]);
+            result = 1;
+        }
+    }
+    return result;
+}
+
 static std::string load_time_travel_fixture(absim::arduboy_t& a, time_travel_fixture_t const& fixture)
 {
     auto err = load_rom(a, fixture.dir, fixture.rom);
@@ -1637,6 +1737,8 @@ int main(int argc, char** argv)
 {
     if(argc == 2 && std::string(argv[1]) == "--spi")
         return spi_tests();
+    if(argc == 2 && std::string(argv[1]) == "--interrupt-timing")
+        return interrupt_timing_tests();
 
     int r = 0;
     arduboy = std::make_unique<absim::arduboy_t>();
@@ -1651,6 +1753,7 @@ int main(int argc, char** argv)
     r |= savestate_snapshot_test();
     r |= savestate_libretro_roundtrip_test();
     r |= full_snapshot_test();
+    r |= legacy_snapshot_test();
 
     printf("\nTime travel tests...\n");
     r |= time_travel_test();
@@ -1677,6 +1780,7 @@ int main(int argc, char** argv)
     r |= serial_output_test("timer_cycle_accuracy", "expected_serial.txt");
     r |= serial_output_test("timer_shared_prescaler", "expected_serial.txt");
     r |= serial_output_test("timer_edge_accuracy", "expected_serial.txt");
+    r |= interrupt_timing_tests();
     r |= i2c_handshake_test();
     r |= i2c_handshake2_test();
 

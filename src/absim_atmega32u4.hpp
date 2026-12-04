@@ -322,9 +322,9 @@ ARDENS_FORCEINLINE bool atmega32u4_t::check_interrupt(
         pc = vector;
     tifr &= ~flag;
     data[reg::addr::SREG] &= ~reg::bit::SREG::I;
-    wakeup_cycles = 4;
-    if(!active)
-        wakeup_cycles += 4;
+    // Three entry cycles remain at the boundary where the CPU accepts the
+    // request. Waking from sleep adds five more cycles.
+    wakeup_cycles = active ? 3 : 8;
     active = false;
     just_interrupted = true;
     return true;
@@ -378,7 +378,7 @@ ARDENS_FORCEINLINE void atmega32u4_t::check_all_interrupts()
     // watchdog timeout
     if(check_interrupt(0x18, wdtcsr & reg::bit::WDTCSR::WDIF, wdtcsr)) return;
 
-    i = tifr1 & timsk1;
+    i = timer_interrupt_flags(reg::addr::TIFR1, timsk1);
     if(i)
     {
         if(check_interrupt(0x22, i & reg::bit::TIFR1::OCF1A, tifr1)) return; // TIMER1 COMPA
@@ -387,7 +387,7 @@ ARDENS_FORCEINLINE void atmega32u4_t::check_all_interrupts()
         if(check_interrupt(0x28, i & reg::bit::TIFR1::TOV1, tifr1)) return; // TIMER1 OVF
     }
 
-    i = tifr0 & timsk0;
+    i = timer_interrupt_flags(reg::addr::TIFR0, timsk0);
     if(i)
     {
         if(check_interrupt(0x2a, i & reg::bit::TIFR0::OCF0A, tifr0)) return; // TIMER0 COMPA
@@ -395,7 +395,7 @@ ARDENS_FORCEINLINE void atmega32u4_t::check_all_interrupts()
         if(check_interrupt(0x2e, i & reg::bit::TIFR0::TOV0, tifr0)) return; // TIMER0 OVF
     }
 
-    i = tifr3 & timsk3;
+    i = timer_interrupt_flags(reg::addr::TIFR3, timsk3);
     if(i)
     {
         if(check_interrupt(0x40, i & reg::bit::TIFR3::OCF3A, tifr3)) return; // TIMER3 COMPA
@@ -415,7 +415,7 @@ ARDENS_FORCEINLINE void atmega32u4_t::check_all_interrupts()
         if(check_interrupt(0x48, i, dummy)) return; // TWI
     }
 
-    i = tifr4 & timsk4;
+    i = timer_interrupt_flags(reg::addr::TIFR4, timsk4);
     if(i)
     {
         if(check_interrupt(0x4c, i & reg::bit::TIFR4::OCF4A, tifr4)) return; // TIMER4 COMPA
@@ -450,6 +450,7 @@ ARDENS_FORCEINLINE uint32_t atmega32u4_t::advance_cycle()
     constexpr uint64_t MAX_MERGED_CYCLES = 1024;
 
     // peripheral updates
+    bool check_interrupts = false;
     for(;;)
     {
         auto qi = peripheral_queue.next();
@@ -470,10 +471,12 @@ ARDENS_FORCEINLINE uint32_t atmega32u4_t::advance_cycle()
         case PQ_ADC: update_adc(); break;
         case PQ_SPM: update_spm(); break;
         case PQ_TWI: update_twi(); break;
-        case PQ_INTERRUPT: check_all_interrupts(); break;
+        case PQ_INTERRUPT: check_interrupts = true; break;
         default: break;
         }
     }
+    // Arbitrate after all peripherals have reached this instruction boundary.
+    if(check_interrupts) check_all_interrupts();
 
     if(active)
     {
@@ -544,7 +547,7 @@ ARDENS_FORCEINLINE uint32_t atmega32u4_t::advance_cycle()
 #ifndef ARDENS_NO_DEBUGGER
         // set this here so we don't steal profiler cycle from
         // instruction that was running when interrupt hit
-        if(wakeup_cycles == 4)
+        if(wakeup_cycles == 3)
             executing_instr_pc = pc;
 #endif
 
