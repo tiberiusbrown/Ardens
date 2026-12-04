@@ -1733,6 +1733,10 @@ static int time_travel_test()
 
 int spi_tests();
 
+#ifdef ARDENS_ELF_DEBUG
+int elf_tests();
+#endif
+
 int main(int argc, char** argv)
 {
     if(argc == 2 && std::string(argv[1]) == "--spi")
@@ -1783,6 +1787,11 @@ int main(int argc, char** argv)
     r |= interrupt_timing_tests();
     r |= i2c_handshake_test();
     r |= i2c_handshake2_test();
+
+#ifdef ARDENS_ELF_DEBUG
+    printf("\nAVR ELF tests...\n");
+    r |= elf_tests();
+#endif
 
     printf("\nHEX parser tests...\n");
     r |= hex_malformed_input_test();

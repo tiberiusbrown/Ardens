@@ -1,12 +1,12 @@
 #include "absim_dwarf.hpp"
 
-#ifdef ARDENS_LLVM
+#ifdef ARDENS_ELF_DEBUG
 
-#include "common.hpp"
-
-#include <assert.h>
+#include "absim.hpp"
 
 namespace absim
+{
+namespace
 {
 
 struct stack_item
@@ -24,68 +24,75 @@ struct expr_stack
     stack_item pop() { auto x = data.back(); data.pop_back(); return x; }
     stack_item top() { return data.back(); }
     bool has_two() const { return data.size() >= 2; }
-    bool not_two() const { return !has_two(); }
     bool empty() const { return data.empty(); }
     stack_item pick(size_t i) const { return data[data.size() - i - 1]; }
     size_t size() const { return data.size(); }
 };
 
-static uint64_t regval(uint64_t i)
+uint16_t regval(atmega32u4_t const& cpu, uint64_t i)
 {
     if(i < 31)
     {
-        uint64_t x = app.emulator->core_state.cpu.data[size_t(i + 1)];
-        x = (x << 8) + app.emulator->core_state.cpu.data[size_t(i)];
+        uint16_t x = cpu.data[size_t(i + 1)];
+        x = (x << 8) + cpu.data[size_t(i)];
         return x;
     }
     else if(i == 31)
-        return app.emulator->core_state.cpu.data[size_t(i)];
-    else if(i == 32)
-        return app.emulator->core_state.cpu.sp();
-    else
-        return -1;
+        return cpu.data[size_t(i)];
+    return cpu.sp(); // DWARF register 32 is the AVR stack pointer.
 }
 
-#define CHECK(cond__) do { \
-        assert(cond__) ; \
-        if(!(cond__)) return {}; \
-    } while(0)
-
-dwarf_var_data dwarf_evaluate_location(
-    llvm::DWARFDie type,
-    llvm::StringRef loc)
+std::optional<uint16_t> add_address(uint16_t base, int64_t offset)
 {
-    // TODO: use DWARFExpression::iterator::skipBytes for branching
-    // TODO: fbreg
+    if(offset < -int64_t(base) || offset > int64_t(UINT16_MAX) - base) return {};
+    return uint16_t(base + offset);
+}
 
-    dwarf_var_data vd;
-    auto& d = vd.data;
-    size_t i = 0;
-
-    d.resize(dwarf_size(type));
-    if(d.empty()) return {};
-    vd.unavailable.resize(d.size());
-
-    expr_stack stack;
-
-    auto const& cpu = app.emulator->core_state.cpu;
-
-    auto extractor = llvm::DataExtractor(loc,
-        type.getDwarfUnit()->getContext().isLittleEndian(), 0);
-    llvm::DWARFExpression expr(extractor,
-        type.getDwarfUnit()->getAddressByteSize(),
-        type.getDwarfUnit()->getFormParams().Format);
-
-    for(auto const& op : expr)
+void write_piece(dwarf_var_data& output, size_t offset, size_t size,
+    std::optional<stack_item> item, atmega32u4_t const& cpu)
+{
+    for(size_t i = 0; i < size; ++i)
     {
-        using namespace llvm::dwarf;
-        if(op.isError())
-            return {};
-        auto code = op.getCode();
-        if(code >= DW_OP_lit0 && code <= DW_OP_lit31)
+        if(!item)
+            output.unavailable[offset + i] = 0xff;
+        else if(item->is_addr)
         {
-            stack.push_data(code - DW_OP_lit0);
+            auto address = size_t(item->data) + i;
+            if(address < cpu.data.size())
+                output.data[offset + i] = cpu.data[address];
+            else
+                output.unavailable[offset + i] = 0xff;
         }
+        else
+        {
+            output.data[offset + i] = uint8_t(item->data);
+            item->data >>= 8;
+        }
+    }
+}
+
+struct expression_result
+{
+    std::optional<stack_item> top;
+    size_t written = 0;
+};
+
+#define CHECK(cond) do { if(!(cond)) return {}; } while(0)
+
+std::optional<expression_result> evaluate_expression(std::string_view loc,
+    dwarf_unit const& unit, atmega32u4_t const& cpu, dwarf_frame frame, dwarf_var_data* output = nullptr)
+{
+    if(loc.empty()) return {};
+    expression_result result;
+    expr_stack stack;
+    using namespace dwarf;
+    dwarf_expression expression(loc, unit);
+    dwarf_operation op;
+    while(expression.next(op))
+    {
+        auto code = op.code;
+        if(code >= DW_OP_lit0 && code <= DW_OP_lit31)
+            stack.push_data(code - DW_OP_lit0);
         else if(
             code == DW_OP_const1u ||
             code == DW_OP_const1s ||
@@ -99,27 +106,36 @@ dwarf_var_data dwarf_evaluate_location(
             code == DW_OP_consts ||
             0)
         {
-            stack.push_data(op.getRawOperand(0));
+            stack.push_data(op.operand[0]);
         }
-        else if(code >= DW_OP_breg0 && code <= DW_OP_breg31)
+        else if((code >= DW_OP_breg0 && code <= DW_OP_breg31) || code == DW_OP_bregx)
         {
-            stack.push_addr(regval(code - DW_OP_breg0) + op.getRawOperand(0));
+            auto reg = code == DW_OP_bregx ? op.operand[0] : code - DW_OP_breg0;
+            auto offset = int64_t(op.operand[code == DW_OP_bregx ? 1 : 0]);
+            CHECK(reg <= 32);
+            auto address = add_address(regval(cpu, reg), offset);
+            CHECK(address);
+            stack.push_addr(*address);
         }
-        else if(code >= DW_OP_reg0 && code <= DW_OP_reg31)
+        else if((code >= DW_OP_reg0 && code <= DW_OP_reg31) || code == DW_OP_regx)
         {
-            stack.push_addr(code - DW_OP_reg0);
-        }
-        else if(code == DW_OP_bregx)
-        {
-            auto i = op.getRawOperand(0);
-            auto t = op.getRawOperand(1);
-            CHECK(i <= 32);
-            stack.push_data(regval(i) + t);
+            auto reg = code == DW_OP_regx ? op.operand[0] : code - DW_OP_reg0;
+            CHECK(reg <= (output ? 31u : 32u));
+            // A frame base expressed as a register uses its contents as the address.
+            if(output) stack.push_addr(reg);
+            else stack.push_addr(regval(cpu, reg));
         }
         else if(code == DW_OP_fbreg)
         {
-            // TODO
-            return {};
+            CHECK(frame.base);
+            auto address = add_address(*frame.base, int64_t(op.operand[0]));
+            CHECK(address);
+            stack.push_addr(*address);
+        }
+        else if(code == DW_OP_call_frame_cfa)
+        {
+            CHECK(frame.cfa);
+            stack.push_addr(*frame.cfa);
         }
         else if(code == DW_OP_dup)
         {
@@ -133,7 +149,7 @@ dwarf_var_data dwarf_evaluate_location(
         }
         else if(code == DW_OP_pick)
         {
-            auto i = op.getRawOperand(0);
+            auto i = op.operand[0];
             CHECK(i < stack.size());
             stack.push(stack.pick(size_t(i)));
         }
@@ -168,8 +184,8 @@ dwarf_var_data dwarf_evaluate_location(
         {
             CHECK(!stack.empty());
             auto t = stack.pop();
-            auto n = op.getRawOperand(0);
-            CHECK(n <= 2);
+            auto n = op.operand[0];
+            CHECK(n > 0 && n <= 2);
             CHECK(t.data + n <= cpu.data.size());
             uint64_t x = 0;
             if(n == 2) x = cpu.data[t.data + 1];
@@ -227,7 +243,7 @@ dwarf_var_data dwarf_evaluate_location(
         {
             CHECK(!stack.empty());
             auto a = stack.pop();
-            stack.push({ uint16_t(a.data + op.getRawOperand(0)), a.is_addr });
+            stack.push({ uint16_t(a.data + op.operand[0]), a.is_addr });
         }
         else if(code == DW_OP_mul)
         {
@@ -257,15 +273,15 @@ dwarf_var_data dwarf_evaluate_location(
             CHECK(stack.has_two());
             auto a = stack.pop();
             auto b = stack.pop();
-            CHECK(a.data != 0);
-            stack.push({ uint16_t(b.data << a.data), a.is_addr || b.is_addr });
+            CHECK(a.data < 16);
+            stack.push({ uint16_t(uint32_t(b.data) << a.data), a.is_addr || b.is_addr });
         }
         else if(code == DW_OP_shr)
         {
             CHECK(stack.has_two());
             auto a = stack.pop();
             auto b = stack.pop();
-            CHECK(a.data != 0);
+            CHECK(a.data < 16);
             stack.push({ uint16_t(b.data >> a.data), a.is_addr || b.is_addr });
         }
         else if(code == DW_OP_shra)
@@ -273,7 +289,7 @@ dwarf_var_data dwarf_evaluate_location(
             CHECK(stack.has_two());
             auto a = stack.pop();
             auto b = stack.pop();
-            CHECK(a.data != 0);
+            CHECK(a.data < 16);
             stack.push({ uint16_t((int16_t)b.data >> a.data), a.is_addr || b.is_addr });
         }
         else if(code == DW_OP_le)
@@ -324,47 +340,20 @@ dwarf_var_data dwarf_evaluate_location(
         }
         else if(code == DW_OP_stack_value)
         {
+            CHECK(!stack.empty());
             stack.data.back().is_addr = false;
         }
         else if(code == DW_OP_piece)
         {
-            auto n = op.getRawOperand(0);
-            if(stack.empty())
-            {
-                // TODO: unavailable
-                for(size_t j = i; j < i + n && j < d.size(); ++j)
-                    vd.unavailable[j] = 0xff;
-                i += (size_t)n;
-            }
-            else
-            {
-                auto t = stack.pop();
-                uint16_t data = t.data;
-                while(n != 0)
-                {
-                    uint8_t byte;
-                    if(t.is_addr)
-                    {
-                        byte = 0;
-                        if(data < cpu.data.size())
-                            byte = cpu.data[data++];
-                    }
-                    else
-                    {
-                        byte = (uint8_t)data;
-                        data >>= 8;
-                    }
-                    if(i < d.size())
-                        d[i] = byte;
-                    --n;
-                    ++i;
-                }
-            }
+            CHECK(output);
+            auto size = size_t(std::min<uint64_t>(op.operand[0], output->data.size() - result.written));
+            auto item = stack.empty() ? std::nullopt : std::optional<stack_item>(stack.pop());
+            write_piece(*output, result.written, size, item, cpu);
+            result.written += size;
         }
         else if(code == DW_OP_addr)
         {
-            auto t = op.getRawOperand(0);
-            //t -= 0x800000;
+            auto t = op.operand[0];
             stack.push_addr(t);
         }
         else
@@ -372,30 +361,52 @@ dwarf_var_data dwarf_evaluate_location(
     }
 
 
-    if(!stack.empty())
+    if(!expression.valid()) return {};
+    if(!stack.empty()) result.top = stack.top();
+    return result;
+}
+
+#undef CHECK
+
+}
+
+dwarf_frame dwarf_frame_at(dwarf_context const& debug, dwarf_die function,
+    uint64_t pc, atmega32u4_t const& cpu)
+{
+    dwarf_frame frame;
+    if(auto cfa = debug.cfa_at(pc))
+        if(cfa->reg <= 32)
+            frame.cfa = add_address(regval(cpu, cfa->reg), cfa->offset);
+
+    std::optional<std::string_view> expression;
+    for(auto const& location : function.getLocations(dwarf::DW_AT_frame_base))
     {
-        auto t = stack.pop();
-        uint16_t data = t.data;
-        while(i < d.size())
+        if(!location.range)
+            expression = location.expression;
+        else if(location.range->contains(pc))
         {
-            uint8_t byte;
-            if(t.is_addr)
-            {
-                byte = 0;
-                if(data < cpu.data.size())
-                    byte = cpu.data[data++];
-            }
-            else
-            {
-                byte = (uint8_t)data;
-                data >>= 8;
-            }
-            d[i] = byte;
-            ++i;
+            expression = location.expression;
+            break;
         }
     }
+    if(expression)
+        if(auto result = evaluate_expression(*expression, *function.unit(), cpu, frame))
+            if(result->top) frame.base = result->top->data;
+    return frame;
+}
 
-    return vd;
+dwarf_var_data dwarf_evaluate_location(dwarf_die type, std::string_view loc,
+    dwarf_unit const& unit, atmega32u4_t const& cpu, dwarf_frame frame)
+{
+    auto size = dwarf_size(type);
+    if(loc.empty() || size == 0 || size > cpu.prog.size()) return {};
+    dwarf_var_data value;
+    value.data.resize(size);
+    value.unavailable.resize(size);
+    auto result = evaluate_expression(loc, unit, cpu, frame, &value);
+    if(!result || (!result->top && !result->written)) return {};
+    write_piece(value, result->written, size - result->written, result->top, cpu);
+    return value;
 }
 
 }

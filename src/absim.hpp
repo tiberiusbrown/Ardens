@@ -30,16 +30,10 @@
 #include "absim_regs.hpp"
 #include "absim_pqueue.hpp"
 
-#ifdef ARDENS_LLVM
-namespace llvm
-{
-class DWARFContext;
-namespace object { class ObjectFile; }
-}
-#endif
-
 namespace absim
 {
+
+class dwarf_context;
 
 enum usb_bus_state_t
 {
@@ -1426,18 +1420,16 @@ struct elf_data_t
     std::vector<disassembled_instr_t> asm_with_source;
     size_t addr_to_disassembled_index(uint16_t addr);
 
-    std::vector<char> fdata;
-#ifdef ARDENS_LLVM
-    std::unique_ptr<llvm::object::ObjectFile> obj;
-    std::unique_ptr<llvm::DWARFContext> dwarf_ctx;
+#ifdef ARDENS_ELF_DEBUG
+    std::string fdata; // Owns the section and expression bytes used by dwarf_ctx.
+    std::unique_ptr<dwarf_context> dwarf_ctx;
 #endif
 
     struct global_t
     {
-        uint64_t cu_offset; // compile unit
         int file, line;
         uint32_t addr;
-        uint32_t type; // DIE offset
+        uint64_t type; // DIE offset
         bool text;
     };
     std::map<std::string, global_t, icompare> globals;

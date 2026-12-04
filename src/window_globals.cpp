@@ -2,7 +2,7 @@
 
 #include "imgui.h"
 
-#ifdef ARDENS_LLVM
+#ifdef ARDENS_ELF_DEBUG
 
 #include "absim_dwarf.hpp"
 
@@ -14,30 +14,30 @@ constexpr int MAX_VALUE_CHARS = 64;
 
 static std::vector<std::string> watches;
 
-static uint32_t array_size(llvm::DWARFDie& die)
+static uint32_t array_size(absim::dwarf_die& die)
 {
     if(!die.hasChildren()) return 0;
-    if(die.getTag() != llvm::dwarf::DW_TAG_array_type) return 0;
+    if(die.getTag() != absim::dwarf::DW_TAG_array_type) return 0;
     uint32_t n = 1;
     for(auto child : die.children())
     {
-        if(child.getTag() != llvm::dwarf::DW_TAG_subrange_type)
+        if(child.getTag() != absim::dwarf::DW_TAG_subrange_type)
             return 0;
-        if(auto tu = child.find(llvm::dwarf::DW_AT_upper_bound))
+        if(auto tu = child.find(absim::dwarf::DW_AT_upper_bound))
             if(auto u = tu->getAsUnsignedConstant())
                 n *= ((uint32_t)u.value() + 1);
     }
     return n;
 }
 
-static llvm::DWARFDie remove_cv_typedefs_die(llvm::DWARFDie die)
+static absim::dwarf_die remove_cv_typedefs_die(absim::dwarf_die die)
 {
     for(;;)
     {
         auto tag = die.getTag();
-        if(tag == llvm::dwarf::DW_TAG_const_type ||
-            tag == llvm::dwarf::DW_TAG_volatile_type ||
-            tag == llvm::dwarf::DW_TAG_typedef)
+        if(tag == absim::dwarf::DW_TAG_const_type ||
+            tag == absim::dwarf::DW_TAG_volatile_type ||
+            tag == absim::dwarf::DW_TAG_typedef)
         {
             die = absim::dwarf_type(die);
         }
@@ -50,7 +50,7 @@ static llvm::DWARFDie remove_cv_typedefs_die(llvm::DWARFDie die)
 static bool do_var_row(
     int id,
     char const* name, bool root, bool local,
-    absim::dwarf_span mem, bool text, llvm::DWARFDie die,
+    absim::dwarf_span mem, bool text, absim::dwarf_die die,
     uint32_t bit_offset = 0, uint32_t bit_size = 0)
 {
     using namespace ImGui;
@@ -83,8 +83,8 @@ static bool do_var_row(
         if(indent != 0.f) Indent(indent);
         auto tag = resolved_die.getTag();
         if(resolved_die.hasChildren() && (
-            tag == llvm::dwarf::DW_TAG_structure_type ||
-            tag == llvm::dwarf::DW_TAG_union_type))
+            tag == absim::dwarf::DW_TAG_structure_type ||
+            tag == absim::dwarf::DW_TAG_union_type))
         {
             tree_type = T_STRUCT;
             tree = TreeNode(name);
@@ -196,12 +196,9 @@ static bool do_global(
 {
     using namespace ImGui;
 
-    bool remove = false;
     auto* dwarf = app.emulator->program_state.elf->dwarf_ctx.get();
-    auto* cu = dwarf->getCompileUnitForOffset(g.cu_offset);
-    if(!cu) return true;
-
-    auto type = cu->getDIEForOffset(g.type);
+    auto type = dwarf->die_at(g.type);
+    if(!type) return true;
 
     absim::dwarf_span mem;
     if(g.text)
@@ -216,61 +213,45 @@ struct local_var_t
 {
     std::string name;
     uint32_t id;
-    llvm::DWARFDie type;
+    absim::dwarf_die type;
     absim::dwarf_var_data var_data;
 };
 
 static void gather_locals(
-    llvm::DWARFDie die,
+    absim::dwarf_die die, absim::atmega32u4_t const& cpu, absim::dwarf_frame frame,
     std::vector<local_var_t>& locals)
 {
     if(!die.isValid()) return;
 
-    uint64_t pc = uint64_t(app.emulator->core_state.cpu.pc) * 2;
+    uint64_t pc = uint64_t(cpu.pc) * 2;
 
-    llvm::DWARFAddressRangesVector ranges;
-    ranges.push_back({ 0, UINT64_MAX });
-    if(auto eranges = die.getAddressRanges())
-        ranges = std::move(*eranges);
+    auto ranges = die.getAddressRanges();
+    using namespace absim::dwarf;
+    if((die.find(DW_AT_ranges) || die.find(DW_AT_low_pc)) &&
+        std::none_of(ranges.begin(), ranges.end(), [pc](auto const& range) { return range.contains(pc); }))
+        return;
 
     for(auto child : die)
     {
-        if(child.getTag() == llvm::dwarf::DW_TAG_inlined_subroutine ||
-            child.getTag() == llvm::dwarf::DW_TAG_lexical_block)
+        auto tag = child.getTag();
+        if(tag == DW_TAG_inlined_subroutine || tag == DW_TAG_lexical_block)
         {
-            gather_locals(child, locals);
+            gather_locals(child, cpu, frame, locals);
+            continue;
         }
-        else if(child.getTag() == llvm::dwarf::DW_TAG_variable ||
-            child.getTag() == llvm::dwarf::DW_TAG_formal_parameter)
+        if(tag != DW_TAG_variable && tag != DW_TAG_formal_parameter) continue;
+        auto type = absim::dwarf_type(child);
+        auto locations = child.getLocations(DW_AT_location);
+        // A default location applies only outside the explicit ranges.
+        bool in_range = std::any_of(locations.begin(), locations.end(),
+            [pc](auto const& loc) { return loc.range && loc.range->contains(pc); });
+        for(auto const& loc : locations)
         {
-            if(ranges.empty()) continue;
-            auto name = absim::dwarf_name(child);
-            auto tag = child.getTag();
-            if(auto elocs = child.getLocations(llvm::dwarf::DW_AT_location))
-            {
-                for(auto const& loc : *elocs)
-                {
-                    bool valid = false;
-                    for(auto const& range : ranges)
-                        if(pc >= range.LowPC && pc < range.HighPC)
-                            valid = true;
-                    if(!valid) continue;
-                    if(loc.Range && (pc < loc.Range->LowPC || pc >= loc.Range->HighPC))
-                        continue;
-                    auto type = absim::dwarf_type(child);
-                    auto vd = absim::dwarf_evaluate_location(type, llvm::toStringRef(loc.Expr));
-                    if(!vd.data.empty())
-                    {
-                        locals.resize(locals.size() + 1);
-                        auto& local = locals.back();
-                        local.name = absim::dwarf_name(child);
-                        local.id = (uint32_t)child.getOffset();
-                        local.type = type;
-                        local.var_data = std::move(vd);
-                        break;
-                    }
-                }
-            }
+            if(loc.range ? !loc.range->contains(pc) : in_range) continue;
+            auto value = absim::dwarf_evaluate_location(type, loc.expression, *child.unit(), cpu, frame);
+            if(value.data.empty()) continue;
+            locals.push_back({ absim::dwarf_name(child), uint32_t(child.getOffset()), type, std::move(value) });
+            break;
         }
     }
 }
@@ -286,11 +267,13 @@ void window_locals(bool& open)
     {
         auto& e = *app.emulator->program_state.elf;
         auto& dwarf = *e.dwarf_ctx;
-        uint64_t pc = uint64_t(app.emulator->core_state.cpu.pc) * 2;
+        auto const& cpu = app.emulator->core_state.cpu;
+        uint64_t pc = uint64_t(cpu.pc) * 2;
 
-        auto dies = dwarf.getDIEsForAddress(pc);
         std::vector<local_var_t> locals;
-        gather_locals(dies.FunctionDIE, locals);
+        auto function = dwarf.function_at(pc);
+        if(function)
+            gather_locals(function, cpu, absim::dwarf_frame_at(dwarf, function, pc, cpu), locals);
 
         ImGuiTableFlags flags = 0;
         flags |= ImGuiTableFlags_ScrollY;

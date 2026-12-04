@@ -120,7 +120,7 @@ static void set_watch(WatchedFile& file, std::string const& filename)
 void file_watch(std::string const& filename)
 {
     if(ends_with(filename, ".hex")
-#ifdef ARDENS_LLVM
+#ifdef ARDENS_ELF_DEBUG
         || ends_with(filename, ".elf")
 #endif
         )
