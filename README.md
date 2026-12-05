@@ -88,6 +88,45 @@ avr-gdb game.elf
 
 Attaching pauses the primary emulator. GDB can continue, interrupt, single-step, set instruction breakpoints, inspect registers and flash, and edit registers and SRAM. `detach` resumes the emulator and leaves the server available for another connection. Resetting or replacing the firmware, or swapping the primary and secondary emulators, disconnects GDB. The **Stop GDB Server** toolbar button shows the active port and closes the listener when clicked.
 
+### VS Code without the Ardens extension
+
+1. Install Microsoft's [C/C++ extension](https://marketplace.visualstudio.com/items?itemName=ms-vscode.cpptools) and make `avr-gdb` available on `PATH`, or note its full path.
+2. Build your firmware with debug symbols (`-g`). In Ardens, load the same ELF you will give VS Code. For an FX game, also load its FX data `.bin` after the ELF.
+3. Click **Start GDB Server** in Ardens. Use the port displayed in the toolbar for `miDebuggerServerAddress`.
+4. Add `.vscode/launch.json` to your project and select **Ardens (AVR GDB)** in **Run and Debug**. Press **F5** to connect. The emulator stays paused until you continue or step.
+
+```json
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Ardens (AVR GDB)",
+      "type": "cppdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}/build/game.elf",
+      "cwd": "${workspaceFolder}",
+      "MIMode": "gdb",
+      "miDebuggerPath": "avr-gdb",
+      "miDebuggerServerAddress": "127.0.0.1:1234",
+      "stopAtConnect": true,
+      "launchCompleteCommand": "None"
+    }
+  ]
+}
+```
+
+Adjust `program` for your build output. Set `miDebuggerPath` to the full path if AVR GDB is inside your Arduino toolchain. In JSON on Windows, use forward slashes or double backslashes. Use `sourceFileMap` when DWARF refers to source paths on another machine. [C/C++ launch configuration reference](https://code.visualstudio.com/docs/cpp/launch-json-reference)
+
+To catch early startup code, launch Ardens with the firmware and the GDB listener enabled. This starts the emulator paused at its reset state. FX `.bin` files can follow the ELF as additional `--file` arguments.
+
+```text
+Ardens --gdb-port 1234 --file build/game.elf --file fxdata/fxdata.bin
+```
+
+### One-click debugging from VS Code
+
+The [Ardens extension](vscode-extension/README.md) launches the desktop simulator and connects VS Code to it in one action. It automatically looks for `avr-gdb` in Arduino installations and supports optional FX data and save images.
+
 ## Command Line Usage
 
 Desktop builds accept options as `key=value`, `--key value`, or `--key=value`,
@@ -176,6 +215,8 @@ desktop, use any of the command-line option forms shown above.
 | `touch` | Always show touch controls: boolean value. |
 | `size` | Desktop only: overrides the remembered window size, such as `800x400`. |
 | `headless` | Debugger only: simulate for this many milliseconds, stream serial output to stdout, then exit. |
+| `gdb-port` | Desktop debugger only. Load firmware, pause, and listen for GDB on loopback. Use `0` for an available port. Ardens prints `ARDENS_GDB_READY <port>` after it starts listening. |
+| `gdb-exit-on-disconnect` | Desktop debugger only. With `gdb-port`, use `true` to close Ardens after the first GDB client disconnects. |
 
 Boolean parameters accept `0`, `1`, `false`, `true`, `off`, `on`, `no`, and `yes`.
 

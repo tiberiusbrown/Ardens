@@ -170,6 +170,7 @@ void symbol_tooltip(uint16_t addr, absim::elf_data_symbol_t const& sym, bool pro
 static void draw_memory_breakpoints(size_t addr)
 {
     using namespace ImGui;
+    bool const target_locked = gdb_controls_target();
     bool rd = false;
     bool wr = false;
     if(addr < app.emulator->core_state.cpu.data.size())
@@ -177,7 +178,7 @@ static void draw_memory_breakpoints(size_t addr)
         rd = app.emulator->debugger_state.breakpoints_rd.test(addr);
         wr = app.emulator->debugger_state.breakpoints_wr.test(addr);
     }
-    BeginDisabled(addr < 32 || addr >= app.emulator->core_state.cpu.data.size());
+    BeginDisabled(target_locked || addr < 32 || addr >= app.emulator->core_state.cpu.data.size());
     AlignTextToFramePadding();
     TextUnformatted("Break on:");
     SameLine();
@@ -185,7 +186,7 @@ static void draw_memory_breakpoints(size_t addr)
     SameLine();
     Checkbox("Write", &wr);
     EndDisabled();
-    if(addr < app.emulator->core_state.cpu.data.size())
+    if(!target_locked && addr < app.emulator->core_state.cpu.data.size())
     {
         app.emulator->debugger_state.breakpoints_rd[addr] = rd;
         app.emulator->debugger_state.breakpoints_wr[addr] = wr;
@@ -364,7 +365,7 @@ void window_data_space(bool& open)
                 Separator();
             }
 
-            memed_data_space.ReadOnly = !app.emulator->is_present_state();
+            memed_data_space.ReadOnly = gdb_controls_target() || !app.emulator->is_present_state();
 
             memed_data_space.DrawContents(
                 app.emulator->core_state.cpu.data.data(),

@@ -1756,8 +1756,21 @@ static int debugger_step_test()
     bool const breakpoint = target->debugger_state.paused && cpu.pc == 1 &&
         cpu.cycle_count == start + 5 && target->debugger_state.breakpoints.none();
 
-    bool const pass = nop && self_jump && breakpoint;
-    printf("   Debugger instruction step and remote breakpoint: %s\n", pass ? "PASS" : "FAIL");
+    auto& debugger = target->debugger_state;
+    debugger.breakpoints.set(1);
+    debugger.allow_nonstep_breakpoints = true;
+    debugger.break_step = 1;
+    debugger.paused = false;
+    remote.reset();
+    target->advance(2 * absim::arduboy_t::PS_BUFFER, &remote);
+    bool const remote_exclusive = !debugger.paused && debugger.breakpoints.test(1);
+
+    debugger.break_step = 0xffffffff;
+    target->advance(absim::arduboy_t::PS_BUFFER);
+    bool const local_restored = debugger.paused && cpu.pc == 1;
+
+    bool const pass = nop && self_jump && breakpoint && remote_exclusive && local_restored;
+    printf("   Debugger instruction step and breakpoint ownership: %s\n", pass ? "PASS" : "FAIL");
     return pass ? 0 : 1;
 }
 

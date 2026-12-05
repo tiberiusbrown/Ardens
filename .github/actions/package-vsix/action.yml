@@ -1,0 +1,26 @@
+name: Package the native Ardens VSIX
+description: Bundle a desktop debugger build with the Ardens VS Code extension.
+inputs:
+  target:
+    description: VS Code extension platform target.
+    required: true
+  native-path:
+    description: Path to the built executable, app bundle, or AppImage.
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v4
+      with:
+        node-version: '22'
+    - name: Install VS Code Extension Manager
+      shell: pwsh
+      run: npm install --global '@vscode/vsce@4.1.1'
+    - name: Package VS Code extension
+      shell: pwsh
+      env:
+        VSIX_TARGET: ${{ inputs.target }}
+        NATIVE_PATH: ${{ inputs.native-path }}
+      run: |
+        ./vscode-extension/build.ps1 -Target $env:VSIX_TARGET -NativePath $env:NATIVE_PATH `
+          -OutputPath "build/Ardens_$($env:VSIX_TARGET).vsix"

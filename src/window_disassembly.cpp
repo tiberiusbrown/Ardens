@@ -524,6 +524,7 @@ static int hex_value(char c)
 
 void window_disassembly(bool& open)
 {
+    bool const target_locked = gdb_controls_target();
     using namespace ImGui;
     if(!open) return;
     SetNextWindowSize({ 200 * app.pixel_ratio, 400 * app.pixel_ratio }, ImGuiCond_FirstUseEver);
@@ -666,15 +667,16 @@ void window_disassembly(bool& open)
                     TextDisabled("   0x%04x", d.addr);
                     if(IsItemHovered())
                     {
-                        SetMouseCursor(ImGuiMouseCursor_Hand);
-                        TableSetColumnIndex(0);
-                        draw_breakpoint_hovered(i, bp_pos);
+                        if(!target_locked)
+                        {
+                            SetMouseCursor(ImGuiMouseCursor_Hand);
+                            TableSetColumnIndex(0);
+                            draw_breakpoint_hovered(i, bp_pos);
+                        }
                         prog_addr_tooltip(d.addr);
                     }
-                    if(IsItemClicked())
-                    {
+                    if(!target_locked && IsItemClicked())
                         toggle_breakpoint(i);
-                    }
                     TableSetColumnIndex(1);
                     if(d.type == absim::disassembled_instr_t::OBJECT)
                     {

@@ -184,6 +184,8 @@ static bool check_file(WatchedFile& file, uint64_t now)
 
 void file_watch_check()
 {
+    // Keep pending notifications and polling timestamps for after detach.
+    if(gdb_controls_target()) return;
     auto const now = monotonic_ms();
     if(check_file(hex_file, now))
     {

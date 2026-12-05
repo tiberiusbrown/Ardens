@@ -1623,12 +1623,12 @@ void arduboy_t::advance(uint64_t ps, instruction_breakpoints_t const* remote_bre
 
 #ifndef ARDENS_NO_DEBUGGER
     bool const remote_breaks = remote_breakpoints && remote_breakpoints->any();
-    bool any_breakpoints =
-        remote_breaks || debugger_state.allow_nonstep_breakpoints && (
+    bool const local_breaks = !remote_breakpoints && debugger_state.allow_nonstep_breakpoints;
+    bool const local_step = !remote_breakpoints && debugger_state.break_step != 0xffffffff;
+    bool const any_breakpoints = remote_breaks || local_step || (local_breaks && (
         debugger_state.breakpoints.any() ||
         debugger_state.breakpoints_rd.any() ||
-        debugger_state.breakpoints_wr.any()) ||
-        debugger_state.break_step != 0xffffffff;
+        debugger_state.breakpoints_wr.any()));
 
     core_state.cpu.no_merged = profiler_state.enabled || any_breakpoints;
 #endif
@@ -1648,10 +1648,10 @@ void arduboy_t::advance(uint64_t ps, instruction_breakpoints_t const* remote_bre
 #ifndef ARDENS_NO_DEBUGGER
         if(any_breakpoints)
         {
-            if(core_state.cpu.pc == debugger_state.break_step ||
+            if((local_step && core_state.cpu.pc == debugger_state.break_step) ||
                 (remote_breaks && core_state.cpu.pc < remote_breakpoints->size() &&
                     remote_breakpoints->test(core_state.cpu.pc)) ||
-                debugger_state.allow_nonstep_breakpoints && (
+                local_breaks && (
                 core_state.cpu.pc < debugger_state.breakpoints.size() && debugger_state.breakpoints.test(core_state.cpu.pc) ||
                 core_state.cpu.just_read < debugger_state.breakpoints_rd.size() && debugger_state.breakpoints_rd.test(core_state.cpu.just_read) ||
                 core_state.cpu.just_written < debugger_state.breakpoints_wr.size() && debugger_state.breakpoints_wr.test(core_state.cpu.just_written)))

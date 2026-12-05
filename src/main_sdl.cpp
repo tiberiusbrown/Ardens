@@ -303,6 +303,9 @@ static void main_loop()
             std::vector<uint8_t> fdata(
                 (std::istreambuf_iterator<char>(f)),
                 std::istreambuf_iterator<char>());
+#ifdef ARDENS_GDB_SERVER
+            debugger_state_access_t debugger_state;
+#endif
             load_file("", event.drop.data, fdata.data(), fdata.size());
 #endif
             //SDL_free(event.drop.file);
@@ -324,6 +327,9 @@ static void main_loop()
     if(app.done)
         return;
 
+#ifdef ARDENS_GDB_SERVER
+    debugger_state_access_t debugger_state;
+#endif
     frame_logic();
 
     ImGui_ImplSDLRenderer3_NewFrame();
@@ -356,6 +362,9 @@ static void main_loop()
 
     imgui_content();
 
+#ifdef ARDENS_GDB_SERVER
+    debugger_state.unlock();
+#endif
     ImGui::Render();
 
 #ifdef __APPLE__
@@ -434,6 +443,13 @@ int main(int argc, char** argv)
         std::fprintf(stderr, "%s\n", cli_error.c_str());
         return 2;
     }
+#ifdef ARDENS_GDB_SERVER
+    if(!configure_gdb_cli(cli_args, cli_error))
+    {
+        std::fprintf(stderr, "%s\n", cli_error.c_str());
+        return 2;
+    }
+#endif
 #ifdef ARDENS_DEBUGGER_APP
     int headless_exit_code = 0;
     if(run_headless_if_requested(cli_args, headless_exit_code))
@@ -569,10 +585,23 @@ int main(int argc, char** argv)
             else
                 app.dropfile_err = std::string("Could not open file: \"") + value + "\"";
 #endif
+        }
+#ifdef ARDENS_GDB_SERVER
+        if(gdb_requested_on_cli() && !app.dropfile_err.empty()) break;
+#endif
     }
-}
 #endif
     
+    int exit_code = 0;
+#ifdef ARDENS_GDB_SERVER
+    if(!start_gdb_from_cli())
+    {
+        app.done = true;
+        exit_code = 2;
+    }
+    else
+        start_debugger_worker();
+#endif
 #ifdef __EMSCRIPTEN__
     emscripten_set_main_loop(main_loop, -1, 1);
 #else
@@ -604,7 +633,7 @@ int main(int argc, char** argv)
     SDL_DestroyWindow(window);
     SDL_Quit();
 
-    return 0;
+    return exit_code;
 }
 
 #endif

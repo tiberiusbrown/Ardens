@@ -17,8 +17,9 @@ public:
     std::string const& error() const;
 
     void poll(absim::arduboy_t& target);
+    void flush();
     bool step_requested() const;
-    void step_finished();
+    void after_step(absim::arduboy_t const& target);
     void after_advance(absim::arduboy_t const& target);
     absim::instruction_breakpoints_t const* breakpoints() const;
 

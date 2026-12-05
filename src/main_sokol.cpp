@@ -133,6 +133,9 @@ static void sokol_update_window_geometry(sapp_event const* e)
 
 static void app_frame()
 {
+#ifdef ARDENS_GDB_SERVER
+    debugger_state_access_t debugger_state;
+#endif
     frame_logic();
 
     {
@@ -146,6 +149,9 @@ static void app_frame()
 
     imgui_content();
 
+#ifdef ARDENS_GDB_SERVER
+    debugger_state.unlock();
+#endif
     sg_pass pass{};
     pass.action.colors[0].load_action = SG_LOADACTION_CLEAR;
     pass.action.colors[0].clear_value = { CLEAR_R, CLEAR_G, CLEAR_B, 1.f };
@@ -265,7 +271,14 @@ static void app_init()
                 app.dropfile_err = fmt::format("Could not open file: \"{}\"", value);
 #endif
         }
+#ifdef ARDENS_GDB_SERVER
+        if(gdb_requested_on_cli() && !app.dropfile_err.empty()) break;
+#endif
     }
+#endif
+#ifdef ARDENS_GDB_SERVER
+    if(!start_gdb_from_cli()) std::exit(2);
+    start_debugger_worker();
 #endif
 }
 
@@ -326,6 +339,9 @@ static void app_event(sapp_event const* e)
             std::vector<uint8_t> fdata(
                 (std::istreambuf_iterator<char>(f)),
                 std::istreambuf_iterator<char>());
+#ifdef ARDENS_GDB_SERVER
+            debugger_state_access_t debugger_state;
+#endif
             load_file("", fname, fdata.data(), fdata.size());
         }
     }
@@ -531,6 +547,13 @@ sapp_desc sokol_main(int argc, char** argv)
         std::fprintf(stderr, "%s\n", cli_error.c_str());
         std::exit(2);
     }
+#ifdef ARDENS_GDB_SERVER
+    if(!configure_gdb_cli(cli_args, cli_error))
+    {
+        std::fprintf(stderr, "%s\n", cli_error.c_str());
+        std::exit(2);
+    }
+#endif
 #ifdef ARDENS_DEBUGGER_APP
     int headless_exit_code = 0;
     if(run_headless_if_requested(cli_args, headless_exit_code))
@@ -570,6 +593,9 @@ sapp_desc sokol_main(int argc, char** argv)
 #endif
 #ifdef _WIN32
     desc.win32.console_attach = true;
+#ifdef ARDENS_GDB_SERVER
+    if(gdb_requested_on_cli()) desc.win32.console_attach = false;
+#endif
 #endif
 
 #ifndef __EMSCRIPTEN__

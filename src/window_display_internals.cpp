@@ -68,6 +68,7 @@ void window_display_internals(bool& open)
         }
         Separator();
         memed_display_ram.BgColorFn = bgcolor_func;
+        memed_display_ram.ReadOnly = gdb_controls_target();
         memed_display_ram.DrawContents(
             app.emulator->peripherals.display.ram.data(),
             app.emulator->peripherals.display.ram.size());

@@ -10,8 +10,41 @@
 #include "settings.hpp"
 
 #ifdef ARDENS_GDB_SERVER
+#include <functional>
+#include <mutex>
+
 #include "gdb_server.hpp"
+
+struct cli_arg_t;
+bool configure_gdb_cli(std::vector<cli_arg_t>& args, std::string& error);
+bool gdb_requested_on_cli();
+bool start_gdb_from_cli();
+void start_debugger_worker();
+// Queue a command while a debugger_state_access_t transaction is held.
+void post_debugger_command(std::function<void()> command);
+
+// The desktop debugger builds its draw data and applies UI edits in one
+// transaction. Release state before submitting that draw data to the renderer.
+class debugger_state_access_t
+{
+public:
+    debugger_state_access_t();
+    ~debugger_state_access_t();
+    void unlock();
+
+private:
+    std::unique_lock<std::mutex> lock;
+};
 #endif
+
+inline bool gdb_controls_target()
+{
+#ifdef ARDENS_GDB_SERVER
+    return gdb_server.connected();
+#else
+    return false;
+#endif
+}
 
 #if defined(__x86_64__) || defined(_M_X64)
 #define ARDENS_ARCH "x64"
@@ -164,6 +197,7 @@ std::string preferred_title();
 void apply_runtime_settings(absim::arduboy_t& a);
 void advance_primary(uint64_t ps);
 bool advance_primary_instr(unsigned max_iterations = 65536);
+void step_primary_from_ui();
 std::string load_primary_file(char const* filename, std::istream& input, bool save = false);
 void reset_primary_simulation();
 bool connect_linked_secondary_arduboy();

@@ -3,3 +3,4 @@ build*/
 .vs/
 .DS_Store
 .agents
+/vscode-extension/bin/
