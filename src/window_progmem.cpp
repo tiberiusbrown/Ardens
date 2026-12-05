@@ -55,6 +55,7 @@ void window_progmem(bool& open)
         SetNextWindowSize({ 200 * app.pixel_ratio, 400 * app.pixel_ratio }, ImGuiCond_FirstUseEver);
         if(Begin("PROGMEM Space", &open) && app.emulator->core_state.cpu.decoded)
         {
+            memed.ReadOnly = gdb_controls_target();
             memed.DrawContents(
                 app.emulator->core_state.cpu.prog.data(),
                 app.emulator->core_state.cpu.prog.size());

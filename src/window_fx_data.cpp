@@ -49,6 +49,7 @@ void window_fx_data(bool& open)
     SetNextWindowSize({ 400 * app.pixel_ratio, 400 * app.pixel_ratio }, ImGuiCond_FirstUseEver);
     if(Begin("FX Data", &open))
     {
+        bool const target_locked = gdb_controls_target();
         if(autopage || !*minpagebuf)
             snprintf(minpagebuf, sizeof(minpagebuf), "%04x", app.emulator->peripherals.fx.min_page);
         if(autopage || !*maxpagebuf)
@@ -90,18 +91,17 @@ void window_fx_data(bool& open)
         }
 
         SameLine();
+        BeginDisabled(target_locked);
         if(Button("Reset all data"))
         {
             app.emulator->peripherals.fx.erase_all_data();
             app.emulator->program_state.fxdata.clear();
             app.emulator->program_state.fxsave.clear();
             app.emulator->update_game_hash();
-#ifdef ARDENS_GDB_SERVER
-            gdb_server.disconnect();
-#endif
             app.emulator->reset();
             load_savedata();
         }
+        EndDisabled();
 
         maxpage = std::min<uint32_t>(maxpage, absim::w25q128_t::LAST_PAGE);
         minpage = std::min<uint32_t>(minpage, maxpage);
@@ -123,7 +123,7 @@ void window_fx_data(bool& open)
             app.emulator->peripherals.fx.write_byte(
                 off + minpage * absim::w25q128_t::PAGE_BYTES, d);
         };
-        memed_fx.ReadOnly = !app.emulator->is_present_state();
+        memed_fx.ReadOnly = target_locked || !app.emulator->is_present_state();
         memed_fx.DrawContents(
             nullptr,
             size_t((maxpage - minpage + 1) * absim::w25q128_t::PAGE_BYTES),

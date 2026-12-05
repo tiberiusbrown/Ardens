@@ -1658,6 +1658,7 @@ struct arduboy_t
     // advance by specified number of picoseconds
     // ratio is for display filtering: 1.0 means real time,
     // 0.1 means 10x slower
+    // A remote breakpoint table suspends local breakpoints and step stops.
     void advance(uint64_t ps, instruction_breakpoints_t const* remote_breakpoints = nullptr);
 
     // returns an error string on error or empty string on success

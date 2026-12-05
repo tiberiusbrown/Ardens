@@ -24,6 +24,9 @@
 
 #ifdef ARDENS_GDB_SERVER
 #include <charconv>
+#include <chrono>
+#include <condition_variable>
+#include <thread>
 #include "cli_args.hpp"
 #endif
 
@@ -78,6 +81,26 @@ platform_services_t platform_services;
 static int gdb_cli_port = -1;
 static bool gdb_cli_exit_on_disconnect = false;
 static bool gdb_cli_had_client = false;
+static std::mutex debugger_state_mutex;
+static std::condition_variable debugger_wake;
+static std::thread debugger_worker;
+static bool debugger_stopping = false;
+static std::vector<std::function<void()>> debugger_commands;
+
+void post_debugger_command(std::function<void()> command)
+{
+    debugger_commands.push_back(std::move(command));
+}
+
+debugger_state_access_t::debugger_state_access_t() : lock(debugger_state_mutex) {}
+debugger_state_access_t::~debugger_state_access_t() { unlock(); }
+
+void debugger_state_access_t::unlock()
+{
+    if(!lock.owns_lock()) return;
+    lock.unlock();
+    debugger_wake.notify_one();
+}
 
 bool configure_gdb_cli(std::vector<cli_arg_t>& args, std::string& error)
 {
@@ -423,6 +446,7 @@ void apply_runtime_settings(absim::arduboy_t& a)
 
 void disconnect_linked_secondary_arduboy()
 {
+    if(gdb_controls_target()) return;
     app.linked_secondary_input_focus = false;
     app.linked_realtime_debt_ps = 0;
     app.linked_i2c_bridge.disconnect();
@@ -471,10 +495,7 @@ static bool load_linked_secondary_arduboy(bool preroll)
 
 void swap_linked_secondary_arduboy()
 {
-    if(!app.linked_secondary_arduboy) return;
-#ifdef ARDENS_GDB_SERVER
-    gdb_server.disconnect();
-#endif
+    if(!app.linked_secondary_arduboy || gdb_controls_target()) return;
     bool paused = app.emulator->debugger_state.paused;
     std::swap(app.emulator, app.linked_secondary_arduboy);
     std::swap(
@@ -494,6 +515,7 @@ void swap_linked_secondary_arduboy()
 
 bool connect_linked_secondary_arduboy()
 {
+    if(gdb_controls_target()) return false;
     disconnect_linked_secondary_arduboy();
     return load_linked_secondary_arduboy(false);
 }
@@ -510,9 +532,7 @@ static void reset_linked_secondary_arduboy()
 
 void reset_primary_simulation()
 {
-#ifdef ARDENS_GDB_SERVER
-    gdb_server.disconnect();
-#endif
+    if(gdb_controls_target()) return;
     apply_runtime_settings(*app.emulator);
     app.emulator->reset();
     load_savedata();
@@ -618,15 +638,14 @@ bool advance_primary_instr(unsigned max_iterations)
 
 std::string load_primary_file(char const* filename, std::istream& input, bool save)
 {
-#ifdef ARDENS_GDB_SERVER
-    gdb_server.disconnect();
-#endif
+    if(gdb_controls_target()) return "Disconnect GDB before loading firmware or FX data.";
     return app.emulator->load_file(filename, input, save);
 }
 
 extern "C" int load_file(
     char const* param, char const* filename, uint8_t const* data, size_t size)
 {
+    if(gdb_controls_target()) return 0;
     absim::istrstream f((char const*)data, size);
     bool save = !strcmp(param, "save");
     if(!save)
@@ -1076,6 +1095,12 @@ std::filesystem::path app_config_ini_path()
 void shutdown()
 {
 #ifdef ARDENS_GDB_SERVER
+    {
+        std::lock_guard<std::mutex> lock(debugger_state_mutex);
+        debugger_stopping = true;
+    }
+    debugger_wake.notify_one();
+    if(debugger_worker.joinable()) debugger_worker.join();
     gdb_server.stop();
 #endif
     flush_savedata();
@@ -1254,11 +1279,193 @@ std::string preferred_title()
     return ARDENS_TITLE;
 }
 
+static bool simulation_running()
+{
+    return app.emulator->core_state.cpu.decoded && !app.emulator->debugger_state.paused;
+}
+
+static void apply_simulation_settings()
+{
+    apply_runtime_settings(*app.emulator);
+    auto& autobreaks = app.emulator->core_state.cpu.enabled_autobreaks;
+    autobreaks.reset();
+#ifndef ARDENS_NO_GUI
+    autobreaks.set(absim::AB_BREAK);
+    for(int i = 1; i < absim::AB_NUM; ++i)
+        if(settings.ab.index(i)) autobreaks.set(i);
+#endif
+}
+
+void step_primary_from_ui()
+{
+    auto step = [] {
+#ifdef ARDENS_GDB_SERVER
+        if(gdb_controls_target() || simulation_running()) return;
+#endif
+        advance_primary_instr();
+        app.disassembly_scroll_addr = app.emulator->core_state.cpu.pc * 2;
+    };
+#ifdef ARDENS_GDB_SERVER
+    post_debugger_command(step);
+#else
+    step();
+#endif
+}
+
+static void update_simulation_buttons()
+{
+    if(ImGui::GetIO().WantCaptureKeyboard) return;
+    bool const input_to_secondary =
+        !settings.fullzoom &&
+        settings.open_linked_secondary_arduboy &&
+        app.linked_secondary_input_focus &&
+        app.linked_secondary_arduboy != nullptr;
+
+    if(input_to_secondary)
+    {
+        set_unpressed_buttons(*app.emulator);
+        set_current_buttons(*app.linked_secondary_arduboy);
+    }
+    else
+    {
+        set_current_buttons(*app.emulator);
+        if(app.linked_secondary_arduboy)
+            set_unpressed_buttons(*app.linked_secondary_arduboy);
+    }
+}
+
+static void advance_simulation_time(uint64_t elapsed_ps)
+{
+    uint64_t ps = elapsed_ps * 1000 / app.simulation_slowdown;
+    if(gif_recording)
+    {
+        constexpr uint64_t GIF_FRAME_PS = 20'000'000'000ull;
+        uint64_t until_frame = GIF_FRAME_PS - gif_ps_rem;
+        while(ps >= until_frame)
+        {
+            advance_primary(until_frame);
+            send_gif_frame(2, recording_pixels(false));
+            ps -= until_frame;
+            until_frame = GIF_FRAME_PS;
+            gif_ps_rem = 0;
+        }
+        gif_ps_rem += ps;
+    }
+    if(ps > 0)
+        advance_primary(ps * SPEEDUP);
+}
+
+static void consume_simulation_audio()
+{
+    if(app.emulator->core_state.cpu.sound_buffer.empty()) return;
+    send_wav_audio();
+    process_sound_samples();
+#if !PROFILING
+    if(app.simulation_slowdown == 1000)
+        platform_send_sound();
+#endif
+    app.emulator->core_state.cpu.sound_buffer.clear();
+}
+
+#ifdef ARDENS_GDB_SERVER
+static bool gdb_session_finished()
+{
+    return gdb_cli_exit_on_disconnect && gdb_cli_had_client && !gdb_server.connected();
+}
+
+static void run_debugger_worker()
+{
+    using clock = std::chrono::steady_clock;
+    using namespace std::chrono_literals;
+    std::unique_lock<std::mutex> lock(debugger_state_mutex);
+    auto last_tick = clock::now();
+    bool was_running = simulation_running();
+
+    while(!debugger_stopping)
+    {
+        for(auto& command : debugger_commands) command();
+        debugger_commands.clear();
+
+        if(gdb_session_finished() || (!gdb_server.listening() && !simulation_running()))
+        {
+            app.emulator->debugger_state.break_step = 0xffffffff;
+            debugger_wake.wait(lock, [] {
+                return debugger_stopping || !debugger_commands.empty() || (!gdb_session_finished() &&
+                    (gdb_server.listening() || simulation_running()));
+            });
+            last_tick = clock::now();
+            was_running = false;
+            continue;
+        }
+
+        auto const now = clock::now();
+        auto const dt = std::min(std::chrono::duration_cast<std::chrono::microseconds>(now - last_tick),
+            std::chrono::microseconds(100ms));
+        last_tick = now;
+        auto& emulator = *app.emulator;
+        bool const was_paused = emulator.debugger_state.paused;
+        bool const was_connected = gdb_server.connected();
+        bool const was_stepping = gdb_server.step_requested();
+        gdb_server.poll(emulator);
+        if(gdb_server.connected()) gdb_cli_had_client = true;
+        bool const running = simulation_running();
+
+        if(gdb_server.step_requested())
+        {
+            apply_simulation_settings();
+            // Yield between bounded batches so interrupts and UI edits can be serviced.
+            for(unsigned i = 0; i < 64 && gdb_server.step_requested(); ++i)
+            {
+                if(!advance_primary_instr(256)) break;
+                gdb_server.after_step(emulator);
+            }
+            emulator.core_state.cpu.sound_buffer.clear();
+            if(!gdb_server.step_requested())
+                app.disassembly_scroll_addr = emulator.core_state.cpu.pc * 2;
+        }
+        else if(running && !gdb_session_finished())
+        {
+            apply_simulation_settings();
+            if(was_running)
+                advance_simulation_time(uint64_t(dt.count()) * 1'000'000);
+            auto& audio = emulator.core_state.cpu.sound_buffer;
+            // Keep latency and memory bounded if the graphics thread stops presenting.
+            if(!wav_recording && audio.size() > AUDIO_FREQ / 5)
+                audio.erase(audio.begin(), audio.end() - AUDIO_FREQ / 5);
+        }
+        if(emulator.debugger_state.paused)
+        {
+            emulator.debugger_state.break_step = 0xffffffff;
+            if(!was_paused || (!was_connected && gdb_server.connected()) ||
+                (was_stepping && !gdb_server.step_requested()))
+                app.disassembly_scroll_addr = emulator.core_state.cpu.pc * 2;
+        }
+        gdb_server.after_advance(emulator);
+        gdb_server.flush();
+        was_running = simulation_running();
+        debugger_wake.wait_for(lock, gdb_server.listening() ? 1ms : 4ms);
+    }
+}
+
+void start_debugger_worker()
+{
+    // The worker can reach the bootloader before the first UI input sample.
+    // The Arduboy's buttons are active low.
+    set_unpressed_buttons(*app.emulator);
+    debugger_worker = std::thread(run_debugger_worker);
+}
+#endif
+
 void frame_logic()
 {
+#ifdef ARDENS_GDB_SERVER
+    if(gdb_session_finished())
+    {
+        platform_quit();
+        return;
+    }
+#endif
     sfetch_dowork();
-
-    ImGuiIO& io = ImGui::GetIO();
 
     app.emulator->core_state.cpu.adc_nondeterminism = settings.nondeterminism;
     if(!app.touch_points.empty())
@@ -1267,126 +1474,33 @@ void frame_logic()
 #ifndef ARDENS_DIST
     file_watch_check();
 #endif
-
 #ifdef __EMSCRIPTEN__
     if(app.done) emscripten_cancel_main_loop();
 #endif
 
-#ifdef ARDENS_GDB_SERVER
-    bool const was_paused = app.emulator->debugger_state.paused;
-    gdb_server.poll(*app.emulator);
-    if(gdb_cli_exit_on_disconnect)
-    {
-        if(gdb_server.connected()) gdb_cli_had_client = true;
-        else if(gdb_cli_had_client)
-        {
-            platform_quit();
-            return;
-        }
-    }
-    if(app.emulator->debugger_state.paused && !was_paused)
-        app.disassembly_scroll_addr = app.emulator->core_state.cpu.pc * 2;
-#endif
-
-    bool const running = app.emulator->core_state.cpu.decoded && !app.emulator->debugger_state.paused;
-    if(running
-#ifdef ARDENS_GDB_SERVER
-        || gdb_server.step_requested()
-#endif
-        )
-    {
-        apply_runtime_settings(*app.emulator);
-        auto& autobreaks = app.emulator->core_state.cpu.enabled_autobreaks;
-        autobreaks.reset();
-#ifndef ARDENS_NO_GUI
-        autobreaks.set(absim::AB_BREAK);
-        for(int i = 1; i < absim::AB_NUM; ++i)
-            if(settings.ab.index(i)) autobreaks.set(i);
-#endif
-    }
-
-#ifdef ARDENS_GDB_SERVER
-    if(gdb_server.step_requested())
-    {
-        bool const finished = advance_primary_instr(256);
-        app.emulator->core_state.cpu.sound_buffer.clear();
-        if(finished)
-        {
-            gdb_server.step_finished();
-            app.disassembly_scroll_addr = app.emulator->core_state.cpu.pc * 2;
-        }
-    }
-#endif
-
-    // advance simulation
-    uint64_t dt = platform_get_ms_dt();
+    uint64_t const dt = platform_get_ms_dt();
     app.ms_since_start += dt;
     app.ms_since_touch += dt;
-    if(dt > 100) dt = 100;
-    if(running)
+
+#ifdef ARDENS_GDB_SERVER
+    if(simulation_running()) update_simulation_buttons();
+    check_save_savedata();
+    consume_simulation_audio();
+#else
+    if(simulation_running())
     {
-        if(!ImGui::GetIO().WantCaptureKeyboard)
-        {
-            bool input_to_secondary =
-                !settings.fullzoom &&
-                settings.open_linked_secondary_arduboy &&
-                app.linked_secondary_input_focus &&
-                app.linked_secondary_arduboy != nullptr;
-
-            if(input_to_secondary)
-            {
-                set_unpressed_buttons(*app.emulator);
-                set_current_buttons(*app.linked_secondary_arduboy);
-            }
-            else
-            {
-                set_current_buttons(*app.emulator);
-                if(app.linked_secondary_arduboy)
-                    set_unpressed_buttons(*app.linked_secondary_arduboy);
-            }
-        }
-
-        constexpr uint64_t MS_TO_PS = 1000000000ull;
-        uint64_t dtps = dt * MS_TO_PS * 1000 / app.simulation_slowdown;
-        if(gif_recording)
-        {
-            constexpr uint64_t DT_20_MS = 20 * MS_TO_PS;
-            uint64_t ps = DT_20_MS - gif_ps_rem;
-            while(dtps >= ps)
-            {
-                advance_primary(ps);
-                send_gif_frame(2, recording_pixels(false));
-                dtps -= ps;
-                ps = DT_20_MS;
-                gif_ps_rem = 0;
-            }
-            gif_ps_rem += dtps;
-        }
-        if(dtps > 0)
-            advance_primary(dtps * SPEEDUP);
-
+        apply_simulation_settings();
+        update_simulation_buttons();
+        advance_simulation_time(std::min<uint64_t>(dt, 100) * 1'000'000'000ull);
         check_save_savedata();
-
         if(app.emulator->debugger_state.paused)
             app.disassembly_scroll_addr = app.emulator->core_state.cpu.pc * 2;
-        //if(!settings.enable_stack_breaks)
-        //    app.emulator->core_state.cpu.stack_overflow = false;
-
-        // consume sound buffer
-        send_wav_audio();
-        process_sound_samples();
-#if !PROFILING
-        if(!app.emulator->core_state.cpu.sound_buffer.empty() && app.simulation_slowdown == 1000)
-            platform_send_sound();
-#endif
-        app.emulator->core_state.cpu.sound_buffer.clear();
+        consume_simulation_audio();
     }
     else
     {
         app.emulator->debugger_state.break_step = 0xffffffff;
     }
-#ifdef ARDENS_GDB_SERVER
-    gdb_server.after_advance(*app.emulator);
 #endif
 
     // update framebuffer texture
@@ -1419,11 +1533,7 @@ void frame_logic()
     }
 
 #ifndef ARDENS_NO_DEBUGGER
-    if(ImGui::IsKeyPressed(ImGuiKey_F5, false)
-#ifdef ARDENS_GDB_SERVER
-        && !gdb_server.connected()
-#endif
-        )
+    if(ImGui::IsKeyPressed(ImGuiKey_F5, false) && !gdb_controls_target())
         app.emulator->debugger_state.paused = !app.emulator->debugger_state.paused;
 #endif
     if(ImGui::IsKeyPressed(ImGuiKey_F8, false))

@@ -61,8 +61,11 @@ void window_simulation(bool& open)
     SetNextWindowSize({ 200 * app.pixel_ratio, 100 * app.pixel_ratio }, ImGuiCond_FirstUseEver);
     if(Begin("Simulation", &open) && app.emulator->core_state.cpu.decoded)
     {
-        SliderInt("Speed:", &slider_val, 0, sizeof(SLIDERS) / sizeof(int) - 1, "");
-        app.simulation_slowdown = SLIDERS[slider_val];
+        bool const target_locked = gdb_controls_target();
+        if(target_locked) TextUnformatted("Execution is controlled by GDB.");
+        BeginDisabled(target_locked);
+        if(SliderInt("Speed:", &slider_val, 0, sizeof(SLIDERS) / sizeof(int) - 1, ""))
+            app.simulation_slowdown = SLIDERS[slider_val];
         SameLine();
         if(app.simulation_slowdown == 1000)
             TextUnformatted("Normal");
@@ -70,11 +73,6 @@ void window_simulation(bool& open)
             Text("%dx faster", 1000 / app.simulation_slowdown);
         else
             Text("%dx slower", app.simulation_slowdown / 1000);
-#ifdef ARDENS_GDB_SERVER
-        bool const gdb_connected = gdb_server.connected();
-        if(gdb_connected) TextUnformatted("Execution is controlled by GDB.");
-        BeginDisabled(gdb_connected);
-#endif
         if(Button("Reset"))
         {
             app.emulator->debugger_state.paused = false;
@@ -110,10 +108,7 @@ void window_simulation(bool& open)
         TextUnformatted("Forward: ");
         SameLine();
         if(Button("Step Into"))
-        {
-            advance_primary_instr();
-            app.disassembly_scroll_addr = app.emulator->core_state.cpu.pc * 2;
-        }
+            step_primary_from_ui();
         if(IsItemHovered())
         {
             BeginTooltip();
@@ -135,10 +130,7 @@ void window_simulation(bool& open)
                     app.emulator->debugger_state.break_step = app.emulator->core_state.cpu.pc + 1;
             }
             else
-            {
-                advance_primary_instr();
-                app.disassembly_scroll_addr = app.emulator->core_state.cpu.pc * 2;
-            }
+                step_primary_from_ui();
         }
         if(IsItemHovered())
         {
@@ -280,9 +272,7 @@ void window_simulation(bool& open)
 
         if(!was_paused)
             EndDisabled();
-#ifdef ARDENS_GDB_SERVER
         EndDisabled();
-#endif
     }
     End();
 }

@@ -4,6 +4,7 @@
 void window_linked_secondary_arduboy(bool& open)
 {
     using namespace ImGui;
+    bool const target_locked = gdb_controls_target();
 
     if(!open)
     {
@@ -13,11 +14,11 @@ void window_linked_secondary_arduboy(bool& open)
         return;
     }
 
-    if(!linked_secondary_arduboy_connected())
+    if(!target_locked && !linked_secondary_arduboy_connected())
         connect_linked_secondary_arduboy();
 
     SetNextWindowSize({ 400 * app.pixel_ratio, 240 * app.pixel_ratio }, ImGuiCond_FirstUseEver);
-    if(Begin("Linked Secondary Arduboy", &open,
+    if(Begin("Linked Secondary Arduboy", target_locked ? nullptr : &open,
         ImGuiWindowFlags_NoScrollbar |
         ImGuiWindowFlags_NoScrollWithMouse))
     {
@@ -27,8 +28,10 @@ void window_linked_secondary_arduboy(bool& open)
 
         if(connected)
         {
+            BeginDisabled(target_locked);
             if(Button("Swap with Primary"))
                 swap_linked_secondary_arduboy();
+            EndDisabled();
             Separator();
 
             recreate_display_texture(

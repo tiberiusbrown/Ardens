@@ -70,7 +70,8 @@ void view_debugger()
         bool do_settings_modal = false;
         bool do_about_modal = false;
 #ifdef ARDENS_GDB_SERVER
-        bool show_gdb_error = false;
+        static bool show_gdb_error = false;
+        static int gdb_error_port = 0;
 #endif
 
         if(ImGui::BeginMainMenuBar())
@@ -85,7 +86,8 @@ void view_debugger()
                 if(ImGui::BeginMenu("Display"))
                 {
                     ImGui::MenuItem("Display", nullptr, &settings.open_display);
-                    ImGui::MenuItem("Linked Secondary Arduboy", nullptr, &settings.open_linked_secondary_arduboy);
+                    ImGui::MenuItem("Linked Secondary Arduboy", nullptr,
+                        &settings.open_linked_secondary_arduboy, !gdb_controls_target());
                     ImGui::MenuItem("Display Buffer (RAM)", nullptr, &settings.open_display_buffer);
                     ImGui::MenuItem("Display Internals", nullptr, &settings.open_display_internals);
                     ImGui::EndMenu();
@@ -149,8 +151,15 @@ void view_debugger()
                 : "Start GDB Server###gdb_server";
             if(ImGui::MenuItem(label.c_str()))
             {
-                if(listening) gdb_server.stop();
-                else show_gdb_error = !gdb_server.start(settings.gdb_server_port);
+                post_debugger_command([listening, port = settings.gdb_server_port] {
+                    if(listening)
+                        gdb_server.stop();
+                    else if(!gdb_server.start(port))
+                    {
+                        show_gdb_error = true;
+                        gdb_error_port = port;
+                    }
+                });
             }
             ImGui::SetItemTooltip("%s on 127.0.0.1:%d",
                 gdb_server.connected() ? "GDB connected" :
@@ -160,17 +169,13 @@ void view_debugger()
 
             if(app.emulator->debugger_state.paused)
             {
-#ifdef ARDENS_GDB_SERVER
-                ImGui::BeginDisabled(gdb_server.connected());
-#endif
+                ImGui::BeginDisabled(gdb_controls_target());
                 ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(0, 255, 255, 255));
                 float w = ImGui::CalcTextSize("PAUSED").x;
                 if(ImGui::Selectable("PAUSED##paused", false, 0, { w, 0.f }))
                     app.emulator->debugger_state.paused = false;
                 ImGui::PopStyleColor();
-#ifdef ARDENS_GDB_SERVER
                 ImGui::EndDisabled();
-#endif
             }
 
             if(gif_recording)
@@ -211,10 +216,14 @@ void view_debugger()
         if(do_about_modal)
             ImGui::OpenPopup("About");
 #ifdef ARDENS_GDB_SERVER
-        if(show_gdb_error) ImGui::OpenPopup("GDB Server Error");
+        if(show_gdb_error)
+        {
+            ImGui::OpenPopup("GDB Server Error");
+            show_gdb_error = false;
+        }
         if(ImGui::BeginPopupModal("GDB Server Error", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
         {
-            ImGui::Text("Port %d", settings.gdb_server_port);
+            ImGui::Text("Port %d", gdb_error_port);
             ImGui::TextUnformatted(gdb_server.error().c_str());
             if(ImGui::Button("OK")) ImGui::CloseCurrentPopup();
             ImGui::EndPopup();

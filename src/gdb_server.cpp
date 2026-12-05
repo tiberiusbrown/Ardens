@@ -168,6 +168,8 @@ struct gdb_server_t::impl_t
     absim::instruction_breakpoints_t breakpoints;
 
     enum class execution_t { stopped, running, stepping } execution = execution_t::stopped;
+    struct step_range_t { uint32_t begin, end; };
+    std::optional<step_range_t> step_range;
     unsigned stop_signal = 5;
     std::optional<uint16_t> stopped_at_breakpoint;
     bool detaching = false;
@@ -207,6 +209,7 @@ struct gdb_server_t::impl_t
         if(client != INVALID) socket_close(client);
         client = INVALID;
         execution = execution_t::stopped;
+        step_range.reset();
         stop_signal = 5;
         stopped_at_breakpoint.reset();
         breakpoints.reset();
@@ -235,12 +238,14 @@ struct gdb_server_t::impl_t
     void stop_execution(unsigned signal, std::optional<uint16_t> breakpoint = std::nullopt)
     {
         execution = execution_t::stopped;
+        step_range.reset();
         stopped_at_breakpoint = breakpoint;
         stop_signal = signal;
         reply_stop();
     }
 
-    void resume(absim::arduboy_t& target, std::string_view address, bool step)
+    void resume(absim::arduboy_t& target, std::string_view address, bool step,
+        std::optional<step_range_t> range = std::nullopt)
     {
         auto& cpu = target.core_state.cpu;
         if(!address.empty())
@@ -261,10 +266,52 @@ struct gdb_server_t::impl_t
         }
 
         stopped_at_breakpoint.reset();
+        step_range = range;
         execution = step ? execution_t::stepping : execution_t::running;
         target.debugger_state.paused = step;
         target.debugger_state.break_step = 0xffffffff;
         target.core_state.ps_rem = 0;
+    }
+
+    void verbose_resume(absim::arduboy_t& target, std::string_view actions)
+    {
+        while(!actions.empty())
+        {
+            auto action = split_at(actions, ';');
+            auto const id_separator = action.find(':');
+            if(id_separator != action.npos)
+            {
+                auto const id = action.substr(id_separator + 1);
+                if(id != "1" && id != "0" && id != "-1") continue;
+                action = action.substr(0, id_separator);
+            }
+            if(action == "c" || action == "s")
+            {
+                resume(target, {}, action == "s");
+                return;
+            }
+            if(action.size() == 3 && (action.front() == 'C' || action.front() == 'S'))
+            {
+                uint32_t signal = 0;
+                if(!parse_hex(action.substr(1), signal)) break;
+                // The AVR target has no OS signal delivery.
+                resume(target, {}, action.front() == 'S');
+                return;
+            }
+            if(starts_with(action, "r"))
+            {
+                action.remove_prefix(1);
+                auto const begin = split_at(action, ',');
+                step_range_t range{};
+                if(!parse_hex(begin, range.begin) || !parse_hex(action, range.end) ||
+                    range.begin > range.end)
+                    break;
+                resume(target, {}, true, range);
+                return;
+            }
+            break;
+        }
+        reply("E01");
     }
 
     bool is_breakpoint(uint16_t pc) const
@@ -391,7 +438,10 @@ struct gdb_server_t::impl_t
         case 'T': reply(args == "1" ? "OK" : "E01"); return;
         default: break;
         }
-        if(request == "qSupported" || starts_with(request, "qSupported:")) reply("PacketSize=1000");
+        if(request == "vCont?") reply("vCont;c;C;s;S;r");
+        else if(starts_with(request, "vCont;")) verbose_resume(target, request.substr(6));
+        else if(request == "qSupported" || starts_with(request, "qSupported:"))
+            reply("PacketSize=1000;vContSupported+");
         else if(request == "qfThreadInfo") reply("m1");
         else if(request == "qsThreadInfo") reply("l");
         else if(request == "qC") reply("QC1");
@@ -533,43 +583,68 @@ std::string const& gdb_server_t::error() const { return impl->error; }
 void gdb_server_t::poll(absim::arduboy_t& target)
 {
     if(!listening()) return;
-    auto const incoming = accept(impl->listener, nullptr, nullptr);
-    if(incoming != INVALID)
+    if(connected())
     {
-        if(connected() || !target.core_state.cpu.decoded || !nonblocking(incoming))
-            socket_close(incoming);
-        else
-        {
-            int const one = 1;
-            setsockopt(incoming, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<char const*>(&one), sizeof(one));
-#ifdef SO_NOSIGPIPE
-            if(setsockopt(incoming, SOL_SOCKET, SO_NOSIGPIPE,
-                reinterpret_cast<char const*>(&one), sizeof(one)) != 0)
-            {
-                socket_close(incoming);
-                return;
-            }
-#endif
-            impl->client = incoming;
-            if(!target.is_present_state()) target.travel_to_present();
-            target.debugger_state.paused = true;
-            target.debugger_state.break_step = 0xffffffff;
-            target.core_state.ps_rem = 0;
-        }
+        char buffer[8192];
+        auto const received = recv(impl->client, buffer, sizeof(buffer), 0);
+        if(received == 0 || (received < 0 && !socket_retry())) disconnect();
+        for(int i = 0; i < received && connected(); ++i)
+            impl->receive_byte(target, buffer[i]);
+        flush();
+        // Finish a detach before taking a new connection. The worker must
+        // also see the disconnect before accepting another client.
+        if(!connected() || impl->detaching) return;
     }
 
-    if(!connected()) return;
-    char buffer[8192];
-    auto const received = recv(impl->client, buffer, sizeof(buffer), 0);
-    if(received == 0 || (received < 0 && !socket_retry())) disconnect();
-    for(int i = 0; i < received && connected(); ++i)
-        impl->receive_byte(target, buffer[i]);
+    auto const incoming = accept(impl->listener, nullptr, nullptr);
+    if(incoming == INVALID) return;
+    if(connected() || !target.core_state.cpu.decoded || !nonblocking(incoming))
+    {
+        socket_close(incoming);
+        return;
+    }
+
+    int const one = 1;
+    setsockopt(incoming, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<char const*>(&one), sizeof(one));
+#ifdef SO_NOSIGPIPE
+    if(setsockopt(incoming, SOL_SOCKET, SO_NOSIGPIPE,
+        reinterpret_cast<char const*>(&one), sizeof(one)) != 0)
+    {
+        socket_close(incoming);
+        return;
+    }
+#endif
+    impl->client = incoming;
+    if(!target.is_present_state()) target.travel_to_present();
+    target.debugger_state.paused = true;
+    target.debugger_state.break_step = 0xffffffff;
+    target.core_state.ps_rem = 0;
+}
+
+void gdb_server_t::flush()
+{
     if(connected()) impl->flush();
 }
 
 bool gdb_server_t::step_requested() const { return impl->execution == impl_t::execution_t::stepping; }
 
-void gdb_server_t::step_finished() { impl->stop_execution(5); }
+void gdb_server_t::after_step(absim::arduboy_t const& target)
+{
+    if(!impl->step_range)
+    {
+        impl->stop_execution(5);
+        return;
+    }
+
+    auto const& cpu = target.core_state.cpu;
+    auto const pc = cpu.pc;
+    auto const byte_address = uint32_t(pc) * 2;
+    auto const& range = *impl->step_range;
+    bool const remote_break = impl->is_breakpoint(pc);
+    if(remote_break || cpu.should_autobreak() || pc >= cpu.decoded_prog.size() ||
+        byte_address < range.begin || byte_address >= range.end)
+        impl->stop_execution(5, remote_break ? std::optional<uint16_t>{pc} : std::nullopt);
+}
 
 void gdb_server_t::after_advance(absim::arduboy_t const& target)
 {

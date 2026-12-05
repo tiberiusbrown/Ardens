@@ -303,6 +303,9 @@ static void main_loop()
             std::vector<uint8_t> fdata(
                 (std::istreambuf_iterator<char>(f)),
                 std::istreambuf_iterator<char>());
+#ifdef ARDENS_GDB_SERVER
+            debugger_state_access_t debugger_state;
+#endif
             load_file("", event.drop.data, fdata.data(), fdata.size());
 #endif
             //SDL_free(event.drop.file);
@@ -324,6 +327,9 @@ static void main_loop()
     if(app.done)
         return;
 
+#ifdef ARDENS_GDB_SERVER
+    debugger_state_access_t debugger_state;
+#endif
     frame_logic();
 
     ImGui_ImplSDLRenderer3_NewFrame();
@@ -356,6 +362,9 @@ static void main_loop()
 
     imgui_content();
 
+#ifdef ARDENS_GDB_SERVER
+    debugger_state.unlock();
+#endif
     ImGui::Render();
 
 #ifdef __APPLE__
@@ -590,6 +599,8 @@ int main(int argc, char** argv)
         app.done = true;
         exit_code = 2;
     }
+    else
+        start_debugger_worker();
 #endif
 #ifdef __EMSCRIPTEN__
     emscripten_set_main_loop(main_loop, -1, 1);

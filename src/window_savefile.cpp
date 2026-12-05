@@ -15,6 +15,7 @@ void window_savefile(bool& open)
 {
     using namespace ImGui;
     if(!open) return;
+    bool const target_locked = gdb_controls_target();
 
     bool open_confirm_delete_popup = false;
 
@@ -86,8 +87,10 @@ void window_savefile(bool& open)
                 }
             }
             NewLine();
+            BeginDisabled(target_locked);
             if(SmallButton("Delete save file"))
                 open_confirm_delete_popup = true;
+            EndDisabled();
         }
         else
         {
@@ -103,6 +106,7 @@ void window_savefile(bool& open)
     {
         TextUnformatted("Are you sure you want to delete the save file for this game?");
         NewLine();
+        BeginDisabled(target_locked);
         if(Button("Delete"))
         {
             auto fname = savedata_filename();
@@ -116,13 +120,11 @@ void window_savefile(bool& open)
             CloseCurrentPopup();
             if(app.emulator->core_state.cpu.decoded)
             {
-#ifdef ARDENS_GDB_SERVER
-                gdb_server.disconnect();
-#endif
                 app.emulator->reset();
                 load_savedata();
             }
         }
+        EndDisabled();
         SameLine();
         if(Button("Keep save file (do not delete)", { -1.f, 0.f }))
         {
