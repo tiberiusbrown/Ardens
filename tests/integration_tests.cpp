@@ -162,7 +162,7 @@ static int serial_output_test(char const* name, char const* expected_filename)
     return pass ? 0 : 1;
 }
 
-static std::string read_interrupt_report(absim::atmega32u4_t const& cpu)
+static std::string read_oled_report(absim::atmega32u4_t const& cpu)
 {
     constexpr std::array<uint8_t, 4> magic = { 'I', 'R', 'Q', '1' };
     constexpr size_t rows = 8;
@@ -186,46 +186,51 @@ static std::string read_interrupt_report(absim::atmega32u4_t const& cpu)
     return text;
 }
 
+static int oled_report_test(char const* directory, char const* probe, int timeout_ms)
+{
+    int result = 0;
+    std::string stem = std::string(TESTS_DIR "/") + directory + "/" + probe;
+    std::ifstream expected_file(stem + ".fx-c.txt");
+    std::stringstream expected_text;
+    expected_text << expected_file.rdbuf();
+    auto const expected = normalize_line_endings(expected_text.str());
+    for(bool no_merged : { false, true })
+    {
+        auto device = std::make_unique<absim::arduboy_t>();
+        device->program_state.cfg.bootloader = false;
+        device->program_state.cfg.usb_bus_state = absim::USB_BUS_DISCONNECTED;
+        std::ifstream hex(stem + ".hex");
+        auto load_error = device->load_file("probe.hex", hex);
+        auto& cpu = device->core_state.cpu;
+        cpu.no_merged = no_merged;
+        std::string actual;
+        for(int ms = 0; load_error.empty() && actual.empty() && ms < timeout_ms; ++ms)
+        {
+            // advance() chooses its own dispatch mode from debugger state.
+            uint64_t deadline = cpu.cycle_count + 16000;
+            while(cpu.cycle_count < deadline) device->cycle();
+            cpu.sound_buffer.clear();
+            actual = read_oled_report(cpu);
+        }
+
+        bool pass = !expected.empty() && actual == expected;
+        printf("   %-18s (%s) : %s\n", probe,
+            no_merged ? "ordinary" : "merged", pass ? "PASS" : "FAIL");
+        if(!pass)
+        {
+            result = 1;
+            printf("      FX-C:\n%s      Ardens:\n%s%s\n", expected.c_str(),
+                actual.c_str(), load_error.c_str());
+        }
+    }
+    return result;
+}
+
 static int interrupt_timing_tests()
 {
     int result = 0;
-    for(char const* probe : { "latency", "enable", "phase", "priority" })
-    {
-        std::string stem = std::string(TESTS_DIR "/interrupt_timing/interrupt_") + probe;
-        std::ifstream expected_file(stem + ".fx-c.txt");
-        std::stringstream expected_text;
-        expected_text << expected_file.rdbuf();
-        auto const expected = normalize_line_endings(expected_text.str());
-        for(bool no_merged : { false, true })
-        {
-            auto device = std::make_unique<absim::arduboy_t>();
-            device->program_state.cfg.bootloader = false;
-            device->program_state.cfg.usb_bus_state = absim::USB_BUS_DISCONNECTED;
-            std::ifstream hex(stem + ".hex");
-            auto load_error = device->load_file("interrupt.hex", hex);
-            auto& cpu = device->core_state.cpu;
-            cpu.no_merged = no_merged;
-            std::string actual;
-            for(int ms = 0; load_error.empty() && actual.empty() && ms < 100; ++ms)
-            {
-                // advance() chooses its own dispatch mode from debugger state.
-                uint64_t deadline = cpu.cycle_count + 16000;
-                while(cpu.cycle_count < deadline) device->cycle();
-                cpu.sound_buffer.clear();
-                actual = read_interrupt_report(cpu);
-            }
-
-            bool pass = !expected.empty() && actual == expected;
-            printf("   interrupt_%-8s (%s) : %s\n", probe,
-                no_merged ? "ordinary" : "merged", pass ? "PASS" : "FAIL");
-            if(!pass)
-            {
-                result = 1;
-                printf("      FX-C:\n%s      Ardens:\n%s%s\n", expected.c_str(),
-                    actual.c_str(), load_error.c_str());
-            }
-        }
-    }
+    for(char const* probe : { "interrupt_latency", "interrupt_enable", "interrupt_phase", "interrupt_priority" })
+        result |= oled_report_test("interrupt_timing", probe, 100);
     return result;
 }
 
@@ -307,6 +312,26 @@ static int image_test(char const* dir, char const* game)
     printf("   %-30s : %s\n", dir, r ? "FAIL" : "PASS");
 
     return r;
+}
+
+static int timer4_pwm_output_test()
+{
+    using namespace absim::reg::addr;
+    absim::atmega32u4_t cpu = {};
+    cpu.reset();
+    cpu.st(OCR4C, 255);
+    cpu.st(TCCR4A, 0x42);
+    cpu.st(TCCR4C, 0);
+    cpu.st(TCCR4B, 1);
+    bool pass = !cpu.sound_pwm;
+    cpu.st(TCCR4A, 0x42);
+    pass &= cpu.sound_pwm;
+    cpu.st(TCCR4C, 0);
+    pass &= !cpu.sound_pwm;
+    cpu.st(TCCR4C, 0x40);
+    pass &= cpu.sound_pwm;
+    printf("   %-30s : %s\n", "timer4 PWM output", pass ? "PASS" : "FAIL");
+    return pass ? 0 : 1;
 }
 
 static int usb_direct_uedatx_fallback_test()
@@ -1825,9 +1850,11 @@ int main(int argc, char** argv)
     r |= test("instructions");
     r |= test("signature");
     r |= test("timer_tcnt_write");
+    r |= timer4_pwm_output_test();
     r |= serial_output_test("timer_cycle_accuracy", "expected_serial.txt");
     r |= serial_output_test("timer_shared_prescaler", "expected_serial.txt");
     r |= serial_output_test("timer_edge_accuracy", "expected_serial.txt");
+    r |= oled_report_test("timer4_shadow", "timer4_shadow", 2000);
     r |= interrupt_timing_tests();
     r |= i2c_handshake_test();
     r |= i2c_handshake2_test();

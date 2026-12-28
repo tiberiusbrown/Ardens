@@ -1412,6 +1412,19 @@ void atmega32u4_t::timer4_handle_st_regs(atmega32u4_t& cpu, uint16_t ptr, uint8_
     if(ptr == reg::addr::TIFR4)
         x = cpu.data[reg::addr::TIFR4] & ~x;
 
+    // TCCR4A and TCCR4C share COM4A/B (bits 7:4). Their low bits are
+    // independent, and the force-compare strobes always read as zero.
+    if(ptr == reg::addr::TCCR4A || ptr == reg::addr::TCCR4C)
+    {
+        bool const is_a = ptr == reg::addr::TCCR4A;
+        auto& other = cpu.data[is_a ? reg::addr::TCCR4C : reg::addr::TCCR4A];
+        other = (other & 0x0f) | (x & 0xf0);
+        if(is_a)
+            x &= ~(reg::bit::TCCR4A::FOC4A | reg::bit::TCCR4A::FOC4B);
+        else
+            x &= ~reg::bit::TCCR4C::FOC4D;
+    }
+
     if(ptr == reg::addr::TCCR4B)
     {
         if(x & reg::bit::TCCR4B::PSR4)
